@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.0.2)
+project(inlet_vision)
+find_package(catkin REQUIRED COMPONENTS geometry_msgs std_msgs message_generation)
+catkin_python_setup()
+add_message_files(FILES InletObservation.msg)
+generate_messages(DEPENDENCIES geometry_msgs std_msgs)
+catkin_package(CATKIN_DEPENDS geometry_msgs std_msgs message_runtime)
+catkin_install_python(PROGRAMS scripts/inlet_detector.py
+  DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION})
+install(DIRECTORY config markers DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION})

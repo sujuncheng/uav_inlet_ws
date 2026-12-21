@@ -1,0 +1,79 @@
+material Inlet/QR_U
+{
+  technique
+  {
+    pass
+    {
+      lighting off
+      cull_hardware none
+      cull_software none
+      texture_unit
+      {
+        texture U.png
+        tex_address_mode clamp
+        filtering anisotropic
+        max_anisotropy 8
+      }
+    }
+  }
+}
+
+material Inlet/QR_D
+{
+  technique
+  {
+    pass
+    {
+      lighting off
+      cull_hardware none
+      cull_software none
+      texture_unit
+      {
+        texture D.png
+        tex_address_mode clamp
+        filtering anisotropic
+        max_anisotropy 8
+      }
+    }
+  }
+}
+
+material Inlet/QR_L
+{
+  technique
+  {
+    pass
+    {
+      lighting off
+      cull_hardware none
+      cull_software none
+      texture_unit
+      {
+        texture L.png
+        tex_address_mode clamp
+        filtering anisotropic
+        max_anisotropy 8
+      }
+    }
+  }
+}
+
+material Inlet/QR_R
+{
+  technique
+  {
+    pass
+    {
+      lighting off
+      cull_hardware none
+      cull_software none
+      texture_unit
+      {
+        texture R.png
+        tex_address_mode clamp
+        filtering anisotropic
+        max_anisotropy 8
+      }
+    }
+  }
+}

@@ -1,0 +1,56 @@
+# Catkin and CMake build trees
+/build/
+/build_*/
+/devel/
+/devel_*/
+/install/
+/install_*/
+/.catkin_tools/
+/.catkin
+/cmake-build-*/
+/compile_commands.json
+CMakeFiles/
+CMakeCache.txt
+*.o
+*.a
+*.so
+*.so.*
+
+# ROS, PX4, Gazebo and local airframe data
+/log/
+/logs/
+/tmp/
+/.ros/
+/.gazebo/
+/config/local/
+*.bag
+*.bag.active
+*.bag.orig
+*.ulg
+*.pcd
+*.log
+
+# Python environments, packaging and test caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+/dist/
+
+# Release packages are local. Keep output/pdf and the four marker textures in Git.
+/output/*.tar.gz
+/output/*.sha256
+
+# Editors and OS metadata
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db

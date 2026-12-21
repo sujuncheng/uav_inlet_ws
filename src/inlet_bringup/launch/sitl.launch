@@ -1,0 +1,42 @@
+<launch>
+  <!-- Only via the isolated start_sim.sh, with the base workspace's PX4/Gazebo platform. -->
+  <arg name="result"/>
+  <arg name="sdf"/>
+  <arg name="world"/>
+  <arg name="mount"/>
+  <arg name="gui" default="false"/>
+  <rosparam command="load" file="$(find inlet_bringup)/config/simulation.yaml" ns="/inlet_sim"/>
+  <arg name="auto_start" default="false"/>
+  <arg name="fault" default="none"/>
+  <arg name="visible" default="UDLR"/>
+  <arg name="model" default="iris_vision"/>
+  <arg name="board" default="$(find inlet_vision)/config/board.yaml"/>
+  <include file="$(find uav_sim)/launch/sim.launch">
+    <arg name="vehicle" value="$(arg model)"/>
+    <arg name="world" value="$(arg world)"/>
+    <arg name="sdf" value="$(arg sdf)"/>
+    <arg name="z" value="0.06"/>
+    <arg name="gui" value="$(arg gui)"/>
+    <arg name="interactive" value="false"/>
+  </include>
+  <include file="$(find uav_ctrl)/launch/ctrl.launch">
+    <arg name="if_physical" value="false"/>
+    <arg name="sim_auto_start" value="$(arg auto_start)"/>
+    <arg name="goal_heartbeat_timeout" value="1.0"/>
+  </include>
+  <node pkg="tf2_ros" type="static_transform_publisher" name="camera_mount_tf"
+        args="$(arg mount) base_link camera_link"/>
+  <node pkg="tf2_ros" type="static_transform_publisher" name="camera_optical_tf"
+        args="0 0 0 -0.5 0.5 -0.5 0.5 camera_link camera_optical_frame"/>
+  <node pkg="inlet_bringup" type="sitl_station.py" name="inlet_sitl_station" output="screen" required="true">
+    <param name="visible" type="str" value="$(arg visible)"/>
+    <param name="model" type="str" value="$(arg model)"/>
+    <param name="fault" type="str" value="$(arg fault)"/>
+    <param name="result" type="str" value="$(arg result)"/>
+  </node>
+  <include file="$(find inlet_bringup)/launch/vision.launch">
+    <arg name="board" value="$(arg board)"/>
+    <arg name="image" value="/iris/camera/rgb/image_raw"/>
+    <arg name="info" value="/iris/camera/rgb/camera_info"/>
+  </include>
+</launch>

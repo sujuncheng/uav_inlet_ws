@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""Passive Gazebo camera checks, flight telemetry and isolated servo. Never publish target coordinates to the mission."""
+import csv
+import json
+import math
+import os
+from pathlib import Path
+import time
+import threading
+
+import cv2
+from cv_bridge import CvBridge
+from gazebo_msgs.msg import ModelStates
+from gazebo_msgs.srv import DeleteModel
+import message_filters
+from geometry_msgs.msg import PoseStamped, TwistStamped
+from mavros_msgs.msg import ExtendedState, State
+import numpy as np
+import rospy
+from sensor_msgs.msg import CameraInfo, Image
+from std_msgs.msg import Int32, Int32MultiArray, String, Time
+
+from inlet_vision.geometry import rotation
+from inlet_vision.msg import InletObservation
+
+
+class Fixture:
+    def __init__(self):
+        if (os.environ.get("ROS_MASTER_URI") != "http://127.0.0.1:11321"
+                or rospy.get_param("/use_sim_time", False) is not True
+                or rospy.get_param("/uav_ctrl_node/if_physical", True) is not False):
+            raise ValueError("SITL-only fixture")
+        self.output = Path(rospy.get_param("~result"))
+        self.trace = self.output.with_name("tracking.csv").open("w", newline="", buffering=1)
+        self.commands_file = self.output.with_name("velocity.csv").open("w", newline="", buffering=1)
+        self.motion = csv.writer(self.commands_file)
+        self.motion.writerow(("stamp", "vx", "vy", "vz", "yaw_rate"))
+        self.rows = csv.writer(self.trace)
+        self.rows.writerow(("stamp", "phase", "valid", "reason", "mask", "rms", "cx", "cy", "cz",
+                            "yaw_deg", "px", "py", "pz", "true_x", "true_y", "true_z"))
+        self.local = [0., 0., 0.]
+        self.center = np.array(rospy.get_param("/inlet_sim/station/center_m"))
+        self.yaw = math.radians(rospy.get_param("/inlet_sim/station/yaw_deg"))
+        self.profile = rospy.get_param("/inlet_sim/camera")
+        self.visible = rospy.get_param("~visible", "UDLR")
+        self.vehicle = rospy.get_param("~model")
+        self.fault = rospy.get_param("~fault")
+        self.bridge = CvBridge()
+        self.model = self.fcu = self.ground = None
+        self.controller = ""
+        self.confirmed_at = None
+        self.commands = 0
+        self.goals, self.reached = [], set()
+        self.velocity_commands = self.descent_commands = 0
+        self.first_velocity_after = None
+        self.phase = ""
+        self.visual_after = None
+        self.frames = self.good_frames = 0
+        self.saved = {}
+        self.camera = {}
+        self.rgb = message_filters.Subscriber("/iris/camera/rgb/image_raw", Image, queue_size=2,
+                                               buff_size=2**24)
+        self.info = message_filters.Subscriber("/iris/camera/rgb/camera_info", CameraInfo, queue_size=5)
+        self.annotated = message_filters.Subscriber("/inlet/debug_image", Image, queue_size=2,
+                                                     buff_size=2**24)
+        self.fix = message_filters.Subscriber("/inlet/observation", InletObservation, queue_size=5)
+        self.sync = message_filters.TimeSynchronizer([self.rgb, self.info, self.annotated, self.fix], 8)
+        self.sync.registerCallback(self.capture)
+        self.ack = rospy.Publisher("/inlet_sim/servo/ack", Int32, queue_size=1)
+        self.subs = [
+            rospy.Subscriber("/gazebo/model_states", ModelStates, self.models, queue_size=1),
+            rospy.Subscriber("/mavros/local_position/pose", PoseStamped, self.position, queue_size=2),
+            rospy.Subscriber("/inlet/observation", InletObservation, self.observe, queue_size=5),
+            rospy.Subscriber("/mavros/state", State, self.state, queue_size=5),
+            rospy.Subscriber("/mavros/extended_state", ExtendedState, self.extended, queue_size=5),
+            rospy.Subscriber("/uav_ctrl/state", String, self.ctrl, queue_size=5),
+            rospy.Subscriber("/uav_ctrl/cmd_vel", TwistStamped, self.velocity, queue_size=10),
+            rospy.Subscriber("/uav_ctrl/cmd_pose", PoseStamped, self.goal, queue_size=10),
+            rospy.Subscriber("/uav_ctrl/reached_stamp", Time, self.reach, queue_size=10),
+            rospy.Subscriber("/inlet/phase", String, self.phase_change, queue_size=5),
+            rospy.Subscriber("/inlet_sim/servo/command", Int32MultiArray, self.release, queue_size=5)]
+
+    def capture(self, raw, info, debug, obs):
+        # Only subscribe. Both RGB and calibration must come from Gazebo at this image stamp.
+        callers = [m._connection_header["callerid"] for m in (raw, info)]
+        width, height = self.profile["width"], self.profile["height"]
+        if (callers != ["/gazebo", "/gazebo"] or raw.header.stamp.to_nsec() <= 0
+                or raw.header.frame_id != info.header.frame_id
+                or info.header.frame_id != "camera_optical_frame"
+                or (raw.width, raw.height) != (width, height) or (info.width, info.height) != (width, height)
+                or not all(abs(info.K[k] - self.profile["focal_px"]) < 0.1 for k in (0, 4))):
+            rospy.logerr_throttle(2., "[inlet] camera source, dimensions, frame or K mismatch")
+            return
+        self.frames += 1
+        if not self.camera:
+            self.camera = dict(source=callers[0], info_source=callers[1], frame=info.header.frame_id,
+                               width=width, height=height, K=list(info.K), D=list(info.D),
+                               image=self.rgb.sub.resolved_name, info=self.info.sub.resolved_name)
+            self.output.with_name("camera.json").write_text(json.dumps(self.camera, indent=2))
+        if obs.valid and self.phase in ("VISUAL", "TRACK"):
+            self.good_frames += 1
+        if self.phase == "VISUAL":
+            key = "acquired" if obs.valid else "search"
+        elif self.phase == "TRACK" and self.descent_commands:
+            if not obs.valid:
+                key = "loss"
+            elif self.local[2] - obs.center.z < 0.73:
+                key = "low"
+            else:
+                key = "descending"
+        elif self.phase == "ROUTE" and obs.valid:
+            key = "route"
+        else:
+            return
+        score = bin(obs.marker_mask).count("1")
+        if score <= self.saved.get(key, -1):
+            return
+        meta = dict(stamp_ns=raw.header.stamp.to_nsec(), phase=self.phase, valid=obs.valid,
+                    mask=obs.marker_mask, reason=obs.reason, rms_px=obs.rms_px,
+                    center=[obs.center.x, obs.center.y, obs.center.z], yaw_deg=math.degrees(obs.yaw))
+        for suffix, image in (("raw", raw), ("debug", debug)):
+            pixels = self.bridge.imgmsg_to_cv2(image, "bgr8")
+            if not cv2.imwrite(str(self.output.with_name(key+"_"+suffix+".png")), pixels):
+                raise OSError("Cannot save matched SITL camera frames")
+        self.output.with_name(key+".json").write_text(json.dumps(meta, indent=2))
+        self.saved[key] = score
+
+    @staticmethod
+    def remove_labels():
+        # Fault injection removes only the visual tiles, leaving physics and the live camera untouched.
+        response = rospy.ServiceProxy("/gazebo/delete_model", DeleteModel)("inlet_labels")
+        if not response.success:
+            rospy.logerr("Label removal failed: %s", response.status_message)
+        else:
+            rospy.logwarn("Gazebo removed inlet_labels")
+
+    def position(self, msg):
+        p = msg.pose.position
+        self.local = [p.x, p.y, p.z]
+
+    def observe(self, msg):
+        if self.model is not None:
+            c = msg.center
+            numbers = (msg.rms_px, c.x, c.y, c.z, math.degrees(msg.yaw), *self.local, *self.model[1])
+            self.rows.writerow((msg.header.stamp.to_sec(), self.phase, int(msg.valid), msg.reason,
+                                msg.marker_mask, *(round(x, 5) for x in numbers)))
+
+    def models(self, msg):
+        if self.vehicle in msg.name:
+            p = msg.pose[msg.name.index(self.vehicle)]
+            q = p.orientation
+            self.model = (rospy.Time.now(), np.array([p.position.x, p.position.y, p.position.z]),
+                          rotation([q.x, q.y, q.z, q.w]))
+
+    def phase_change(self, msg):
+        self.phase = msg.data
+        if msg.data == "VISUAL" and self.visual_after is None:
+            self.visual_after = len(self.reached)
+
+    def goal(self, msg):
+        p = msg.pose.position
+        key = msg.header.stamp.to_nsec()
+        if not self.goals or self.goals[-1][0] != key:
+            self.goals.append((key, [p.x, p.y, p.z]))
+
+    def velocity(self, msg):
+        v = msg.twist.linear
+        self.motion.writerow((msg.header.stamp.to_sec(), v.x, v.y, v.z, msg.twist.angular.z))
+        if not self.velocity_commands:
+            self.first_velocity_after = len(self.reached)
+        self.velocity_commands += 1
+        if msg.twist.linear.z < 0:
+            self.descent_commands += 1
+            if self.fault == "lost" and self.descent_commands == 1:
+                threading.Thread(target=self.remove_labels, daemon=True).start()
+
+    def reach(self, msg):
+        self.reached.add(msg.data.to_nsec())
+
+    def state(self, msg):
+        self.fcu = msg
+        self.confirm()
+
+    def extended(self, msg):
+        self.ground = msg.landed_state
+        self.confirm()
+
+    def ctrl(self, msg):
+        self.controller = msg.data
+        self.confirm()
+
+    def confirm(self):
+        if (self.controller == "LANDED" and self.fcu is not None and self.fcu.connected
+                and not self.fcu.armed and self.ground == ExtendedState.LANDED_STATE_ON_GROUND):
+            if self.confirmed_at is None:
+                self.confirmed_at = time.monotonic()
+        else:
+            self.confirmed_at = None
+
+    def release(self, msg):
+        self.commands += 1
+        if self.model is None:
+            return
+        _, pos, r = self.model
+        yaw = math.atan2(r[1, 0], r[0, 0])
+        dt = None if self.confirmed_at is None else time.monotonic() - self.confirmed_at
+        valid = (not msg.layout.dim and not msg.layout.data_offset and len(msg.data) in (4, 7)
+                 and msg.data[0] > 0 and all(0 <= v <= 180 for v in msg.data[1:]))
+        result = dict(velocity_commands=self.velocity_commands, descent_commands=self.descent_commands,
+                      first_velocity_after=self.first_velocity_after, commands=self.commands, ground_delay_s=dt, protocol_ok=valid,
+                      waypoint_count_at_visual=self.visual_after, goals=[p for _, p in self.goals],
+                      reached=len(self.reached), angles_deg=list(msg.data[1:]),
+                      camera=self.camera, synchronized_frames=self.frames, valid_visual_frames=self.good_frames,
+                      airframe='iris_downward_depth_camera', board_xyz=self.center.tolist(), base_xyz=pos.tolist(),
+                      error_xy_m=float(np.linalg.norm(pos[:2] - self.center[:2])),
+                      yaw_error_deg=math.degrees(math.atan2(math.sin(yaw-self.yaw), math.cos(yaw-self.yaw))),
+                      controller=self.controller, armed=self.fcu.armed if self.fcu else None,
+                      ground=self.ground, markers=self.visible, vehicle=self.vehicle)
+        self.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf8")
+        if valid and dt is not None and self.commands == 1 and self.fault != "no_ack":
+            self.ack.publish(Int32(data=msg.data[0]))
+
+
+if __name__ == "__main__":
+    rospy.init_node("inlet_sitl_station")
+    cv2.setNumThreads(1)
+    fixture = Fixture()
+    rospy.spin()

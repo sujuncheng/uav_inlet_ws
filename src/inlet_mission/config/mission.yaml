@@ -1,0 +1,35 @@
+# 示例值仅用于仿真。完成相机、航线、平台、推杆和舵机无桨核验后再开启实机入口。
+physical_verified: false
+station: FI01
+approach:
+  timeout_s: 40.0              # 从最后一个点稳定到请求降落的总期限
+  lost_timeout_s: 3.0          # 初始及持续无有效二维码的等待上限
+  observation_max_age_s: 0.35
+  min_codes: 3                 # 3 或 4，同一帧
+  stable_time_s: 0.65
+  stable_frames: 5             # 时长与独立帧数需同时满足
+  max_target_shift_m: 0.045    # 同一批观测允许的中心三维变化
+  max_target_yaw_shift_deg: 5.0
+  capture_radius_m: 0.38       # 相对末点实测位置的最大水平修正范围
+  xy_gain: 1.40                # 水平误差到速度的比例增益，1/s
+  max_xy_mps: 0.20
+  max_descent_mps: 0.14
+  max_yaw_rate_deg_s: 15.0
+  xy_tolerance_m: 0.055        # 允许视觉下降时的投放口投影误差
+  final_xy_tolerance_m: 0.030  # 请求飞控降落前的更紧容差
+  yaw_tolerance_deg: 5.0
+  max_speed_mps: 0.085
+  max_tilt_deg: 10.0
+  min_height_m: 0.48           # base_link 高于码平面的最小视觉控制高度
+  handoff_height_m: 0.62       # 达此高度且复核对准后，交给 PX4 LAND
+  max_height_m: 1.65
+  outlet_xy_m: [0.0, 0.0]      # base_link 到投放口的水平 FLU 偏移，前、左为正
+  align_yaw: true              # 开启时机头沿 U 方向再加下列角度
+  yaw_offset_deg: 0.0
+release:
+  post_disarm_delay_s: 5.0     # 确认 LANDED + 已上锁 + ON_GROUND 后，连续等待推杆校位
+  capture_radius_m: 0.15       # 交接后投放口偏移上限，须按推杆有效收拢范围设置
+  max_rebound_m: 0.20          # 交接后估计高度反弹或低于码平面的异常量
+  landed_max_height_m: 0.35    # 落地时 base_link 离码平面的高度上限，含估计余量
+  angles_deg: [145, 90, 90]    # 示例！一次写全部 3 或 6 路，仅第 0 路示例动作
+  ack_timeout_s: 1.5           # 未获匹配回执报告未知，不重发

@@ -1,0 +1,11 @@
+# 保留 uav_demo 默认五个航点。实机按场地修改，末点应悬停在进料口上方。
+frame_id: map
+startup_timeout: 90.0
+waypoint_timeout: 45.0
+landing_timeout: 60.0
+waypoints:
+  - [0.0, 0.0, 1.0]
+  - [1.0, 0.0, 1.0]
+  - [1.0, 1.0, 1.0]
+  - [0.0, 1.0, 1.0]
+  - [0.0, 0.0, 1.0]

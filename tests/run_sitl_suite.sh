@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# All six runs are isolated. A fault test passes only if its explicit postconditions hold.
+set -eo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+mkdir -p logs
+exec 8>logs/build.lock
+flock -sn 8 || { echo "请在编译结束后再启动回归" >&2; exit 1; }
+suite="$(mktemp -d "$PWD/logs/suite_XXXXXX")"
+run_case() {
+    local name="$1" vehicle="$2" visible="$3" fault="$4" rc=0 run
+    echo "[suite] $name"
+    INLET_SIM_MODEL="$vehicle" INLET_SIM_FAULT="$fault" bash start_sim.sh --visible "$visible" \
+        >"$suite/$name.log" 2>&1 || rc=$?
+    run="$(sed -n '1s/^\[SITL\] //p' "$suite/$name.log")"
+    if [[ "$name" == "two" || "$fault" != none ]]; then
+        if [[ "$rc" != 1 ]] || ! python3 tests/check_rejection.py "$run" "$name"; then
+            tail -30 "$suite/$name.log"; exit 1;
+        fi
+    else
+        [[ "$rc" == 0 ]] || { tail -35 "$suite/$name.log"; exit 1; }
+        grep -E 'error_xy_m|ground_delay_s|\[SITL\] PASS' "$suite/$name.log"
+    fi
+}
+run_case four   iris_vision UDLR none
+run_case three  iris_vision ULR  none
+run_case gps    iris        UDLR none
+run_case two    iris_vision UD   none
+run_case lost   iris_vision UDLR lost
+run_case no_ack iris_vision UDLR no_ack
+echo "[suite] PASS  $suite"

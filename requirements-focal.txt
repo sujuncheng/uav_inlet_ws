@@ -1,0 +1,2 @@
+# Ubuntu 20.04 / ROS Noetic. Install the native libzbar0 via apt.
+pyzbar==0.1.9

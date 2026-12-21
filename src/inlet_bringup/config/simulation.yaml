@@ -1,0 +1,10 @@
+# 仅供 Gazebo。码贴真实尺寸从 inlet_vision/config/board.yaml 读取。
+station:
+  center_m: [0.140, -0.095, 0.004]   # 世界坐标，码面比承重面高 4 mm
+  yaw_deg: 12.0
+camera:
+  position_flu_m: [0.108, 0.0, -0.010]   # 保留 iris_downward_depth_camera 光心，镜头正下视
+  width: 960
+  height: 720
+  focal_px: 450.0           # 4:3 画幅为低空后方的码留出余量
+  fps: 10.0

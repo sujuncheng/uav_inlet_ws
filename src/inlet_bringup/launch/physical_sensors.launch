@@ -1,0 +1,28 @@
+<launch>
+  <!-- Deliberately no default calibration, transform or serial device. No flight commands here. -->
+  <arg name="calibration_file"/>
+  <arg name="mount_xyz_q"/>
+  <arg name="device_id" default="0"/>
+  <arg name="width" default="1280"/>
+  <arg name="height" default="720"/>
+  <arg name="fps" default="30"/>
+  <arg name="board" default="$(find inlet_vision)/config/board.yaml"/>
+  <arg name="servo" default="false"/>
+  <arg name="port" default=""/>
+  <arg name="baud" default="57600"/>
+  <include file="$(find uav_cam)/launch/camera.launch">
+    <arg name="device_id" value="$(arg device_id)"/>
+    <arg name="calibration_file" value="$(arg calibration_file)"/>
+    <arg name="mount_xyz_q" value="$(arg mount_xyz_q)"/>
+    <arg name="width" value="$(arg width)"/>
+    <arg name="height" value="$(arg height)"/>
+    <arg name="fps" value="$(arg fps)"/>
+  </include>
+  <include file="$(find inlet_bringup)/launch/vision.launch">
+    <arg name="board" value="$(arg board)"/>
+  </include>
+  <include if="$(arg servo)" file="$(find uav_servo)/launch/servo.launch">
+    <arg name="port" value="$(arg port)"/>
+    <arg name="baud" value="$(arg baud)"/>
+  </include>
+</launch>

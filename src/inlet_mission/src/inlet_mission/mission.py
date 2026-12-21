@@ -1,0 +1,382 @@
+"""Single-owner flight and release state machine. Times are monotonic unless marked ROS."""
+from dataclasses import dataclass
+import math
+
+from .guidance import Guidance, Nav, STOP, rotate
+
+GROUND, AIR = 1, 2  # mavros_msgs/ExtendedState
+TERMINAL_CTRL = ("LINK_LOST", "RELEASED", "DISARMED", "LAND_FAILED")
+POSITION = ("ROUTE", "VISUAL")
+SWITCH = ("PAUSING", "RESUMING")
+FLIGHT = POSITION + SWITCH + ("TRACK",)
+INF = float("inf")
+
+
+@dataclass(frozen=True)
+class Goal:
+    stamp_ns: int
+    frame: str
+    waypoint: tuple
+    label: str
+
+
+@dataclass(frozen=True)
+class Command:
+    kind: str
+    data: object = None
+
+
+class Mission:
+    """All callbacks and tick() must be serialized by the adapter."""
+    def __init__(self, route, settings, now, release_id):
+        self.route, self.cfg = route, settings
+        self.phase = "WAIT"
+        self.reason = ""
+        self.ctrl, self.ready, self.arrived = "", False, False
+        self.times, self.stamps = {}, {}
+        self.connected = self.armed = False
+        self.mode = ""
+        self.landed_state = 0
+        self.pose, self.speed = None, INF
+        self.camera_ready = False
+        self.pending = None
+        self.switch_at = self.vel_at = -INF
+        self.switched = self.velocity_owned = False
+        self.velocity_cmd = STOP
+        self.vel_stamp = 0
+        self.start = now
+        self.index = 0
+        self.goal = self.guide = self.decision = None
+        self.accepted = self.reached = False
+        self.accepted_at = self.sent = self.heartbeat_at = -INF
+        self.retries = 0
+        self.land_at = self.land_ros = self.delay_at = self.release_at = None
+        self.land_accepted = self.emergency = self.disarmed = False
+        self.lowest = INF
+        self.inhibit = ""
+        self.release_id = release_id
+
+    @property
+    def done(self):
+        return self.phase in ("FAILED", "COMPLETE")
+
+    def fail(self, reason):
+        if not self.done:
+            self.phase, self.reason = "FAILED", reason
+
+    def controller(self, field, value, now):
+        self.times[field] = now
+        if field == "state":
+            self.ctrl = value
+            if value in TERMINAL_CTRL or (value == "PAUSED" and self.phase not in SWITCH):
+                self.fail("controller " + value)
+            elif self.phase == "WAIT" and value in ("LANDING", "LANDED", "VEL_CTRL", "POSE_CTRL"):
+                self.fail("controller busy or terminal: " + value)
+            elif self.phase in POSITION and value != "POSE_CTRL":
+                if not (value == "HOVER" and self.index == 0 and not self.accepted and not self.guide):
+                    self.fail("unexpected controller state: " + value)
+            elif self.phase == "PAUSING" and value not in ("POSE_CTRL", "PAUSED"):
+                self.fail("pause interrupted")
+            elif self.phase == "RESUMING" and value not in ("PAUSED", "HOVER"):
+                self.fail("resume interrupted")
+            elif self.phase == "TRACK":
+                if value == "VEL_CTRL":
+                    self.velocity_owned = True
+                elif value != "HOVER" or self.velocity_owned:
+                    self.fail("lost velocity authority")
+            elif self.phase == "LANDING" and value not in ("POSE_CTRL", "VEL_CTRL", "LANDING", "LANDED"):
+                self.fail("interrupted landing: " + value)
+            elif self.phase == "DELAY" and value != "LANDED":
+                self.fail("lost LANDED during delay")
+        elif field == "ready":
+            self.ready = value
+            if self.phase in FLIGHT and self.phase not in SWITCH and not value:
+                self.fail("flight authority revoked")
+        elif field == "arrived":
+            self.arrived = value
+            if not value and self.phase == "VISUAL":
+                self.guide.clear()
+
+    def receipt(self, kind, stamp_ns, now):
+        if self.phase not in POSITION or not self.goal or self.goal.stamp_ns != stamp_ns:
+            return
+        if kind in ("rejected", "cancelled"):
+            self.fail("goal " + kind)
+        elif kind == "accepted" and not self.accepted:
+            self.accepted, self.accepted_at = True, now
+        elif kind == "reached":
+            self.reached = True
+
+    def _sample(self, key, stamp, ros, now, limit):
+        if (not math.isfinite(stamp) or stamp <= self.stamps.get(key, 0.0)
+                or not -0.10 <= ros - stamp < limit):
+            return False
+        self.stamps[key], self.times[key] = stamp, now
+        return True
+
+    def _fresh(self, key, now, ros, limit):
+        return (0 <= now - self.times.get(key, -INF) < limit
+                and -0.10 <= ros - self.stamps.get(key, -INF) < limit)
+
+    def fcu(self, connected, armed, mode, stamp, ros, now):
+        if not connected:
+            self.connected = False
+            if self.phase not in ("WAIT", "ACK"):
+                self.fail("FCU disconnected")
+            return
+        if self.disarmed and armed:
+            self.fail("re-armed after landing")
+            return
+        if not self._sample("fcu", stamp, ros, now, 2.5):
+            return
+        self.connected, self.armed, self.mode = True, armed, mode
+        if self.phase in FLIGHT and (not armed or mode != "OFFBOARD"):
+            self.fail("no armed OFFBOARD")
+        if self.phase == "LANDING":
+            if not armed and stamp > self.land_ros:
+                self.disarmed = True
+            elif armed and mode not in ("OFFBOARD", "AUTO.LAND"):
+                self.fail("unexpected flight mode during landing")
+
+    def ground(self, value, stamp, ros, now):
+        if self.phase == "DELAY" and value != GROUND:
+            self.fail("ground confirmation withdrawn")
+            return
+        if self._sample("ground", stamp, ros, now, 2.5):
+            self.landed_state = value
+
+    def position(self, pose, stamp, ros, now):
+        if all(map(math.isfinite, pose)) and self._sample("pose", stamp, ros, now, 0.5):
+            self.pose = pose
+            if self.phase in ("LANDING", "DELAY") and not self.emergency:
+                self._check_landing(pose)
+
+    def _check_landing(self, pose):
+        # Once LAND owns the aircraft, only inhibit delivery; never retake flight control.
+        x, y, z, heading, tilt = pose
+        cx, cy, cz = self.guide.lock.center
+        ox, oy = rotate(self.cfg.approach.outlet_xy_m, heading)
+        limits = self.cfg.release
+        h = z - cz
+        self.lowest = min(h, self.lowest)
+        if math.hypot(x+ox-cx, y+oy-cy) > limits.capture_radius_m:
+            self.inhibit = "outside pusher capture radius"
+        elif h < -limits.max_rebound_m or h - self.lowest > limits.max_rebound_m:
+            self.inhibit = "rebound or invalid local height"
+        elif self.phase == "DELAY" and h > limits.landed_max_height_m:
+            self.inhibit = "height inconsistent with touchdown"
+        elif tilt > math.radians(self.cfg.approach.max_tilt_deg):
+            self.inhibit = "excessive landing tilt"
+
+    def velocity(self, speed, stamp, ros, now):
+        if math.isfinite(speed) and speed >= 0 and self._sample("velocity", stamp, ros, now, 0.5):
+            self.speed = speed
+
+    def observation(self, station, camera_ready, fix, stamp, ros, now):
+        valid = (station == self.cfg.station and camera_ready
+                 and self._sample("image", stamp, ros, now, self.cfg.approach.observation_max_age_s))
+        self.camera_ready = valid
+        if self.phase in ("VISUAL", "TRACK"):
+            self.pending = fix if valid else None
+            if self.pending is None:
+                self.guide.clear()
+                self.velocity_cmd = STOP
+
+    def switch_response(self, phase, ok, now):
+        if self.phase == phase and self.phase in SWITCH:
+            if not ok or now - self.switch_at >= 1.0:
+                self.fail("control handover rejected or unconfirmed")
+            else:
+                self.switched = True
+
+    def land_response(self, ok, now):
+        if self.phase == "LANDING":
+            if not ok or now - self.land_at >= min(2.0, self.route.landing):
+                self.fail("landing RPC rejected or unconfirmed")
+            else:
+                self.land_accepted = True
+
+    def ack(self, value, now):
+        if self.phase == "ACK" and value == self.release_id:
+            if 0 <= now - self.release_at < self.cfg.release.ack_timeout_s:
+                self.phase, self.reason = "COMPLETE", "servo write acknowledged"
+            else:
+                self.fail("late servo ACK, result unknown")
+
+    def _send(self, wp, frame, label, now, ros_ns):
+        if self.goal and ros_ns <= self.goal.stamp_ns:
+            self.fail("goal clock did not advance")
+            return
+        self.goal = Goal(ros_ns, frame, wp, label)
+        self.sent, self.retries = now, 0
+        self.accepted = self.reached = self.arrived = False
+        self.pending = None
+        return Command("POSE", self.goal)
+
+    def _route_goal(self, now, ros_ns):
+        label = "waypoint %d/%d" % (self.index+1, len(self.route.waypoints))
+        return self._send(self.route.waypoints[self.index], self.route.frame, label, now, ros_ns)
+
+    def _land(self, now, ros, emergency=False):
+        self.emergency = emergency
+        if not emergency:
+            self.lowest = self.decision.height
+        self.phase, self.land_at, self.land_ros = "LANDING", now, ros
+        return Command("LAND")
+
+    def _flight(self, now, ros_ns, ros):
+        if not (self.armed and self.mode == "OFFBOARD" and (self.ready or self.phase in SWITCH)
+                and self._fresh("pose", now, ros, 0.5) and self._fresh("velocity", now, ros, 0.5)):
+            return self.fail("control or navigation unavailable")
+        if self.guide:
+            reason = self.guide.check_timeout(now)
+            if reason:
+                return self.fail(reason)
+        if self.phase in SWITCH:
+            return self._handover(now, ros_ns, ros)
+        if self.phase == "TRACK":
+            return self._track(now, ros_ns, ros)
+        elapsed = now - self.sent
+        if not self.accepted:
+            if elapsed >= min(2.0, self.route.waypoint):
+                return self.fail("missing goal acceptance")
+            if (self.ctrl == "HOVER" and self.retries < 2
+                    and 0.30 * (self.retries + 1) <= elapsed < 0.9):
+                self.retries += 1
+                return Command("POSE", self.goal)
+        settled = (self.accepted and self.reached and self.arrived and self.ctrl == "POSE_CTRL"
+                   and self.times.get("arrived", -INF) >= self.accepted_at
+                   and now - self.times.get("arrived", -INF) < 0.5)
+        nav = Nav(*self.pose, self.speed)
+        if self.phase == "ROUTE":
+            if elapsed >= self.route.waypoint:
+                if self.accepted and self.ctrl == "POSE_CTRL":
+                    return self._land(now, ros, emergency=True)
+                return self.fail("waypoint timeout")
+            if settled:
+                if self.index + 1 < len(self.route.waypoints):
+                    self.index += 1
+                    return self._route_goal(now, ros_ns)
+                # Discard every observation acquired before the final settled receipt.
+                self.phase = "VISUAL"
+                self.guide = Guidance(self.cfg.approach, nav, ros, now)
+                self.pending = None
+        if self.phase == "VISUAL" and self.pending is not None:
+            fix, self.pending = self.pending, None
+            if not self._fresh("image", now, ros, self.cfg.approach.observation_max_age_s):
+                self.guide.clear()
+            else:
+                decision = self.guide.update(fix, nav, settled and self.landed_state == AIR, ros, now)
+                if decision:
+                    self.decision = decision
+                    self.phase, self.switch_at, self.switched = "PAUSING", now, False
+                    return Command("HOVER")
+        if now - self.heartbeat_at >= 0.09:
+            self.heartbeat_at = now
+            return Command("HEARTBEAT", self.goal.stamp_ns)
+
+    def _handover(self, now, ros_ns, ros):
+        # Only resume the pause explicitly requested and acknowledged by this task.
+        if now - self.switch_at >= 1.0 or self.landed_state != AIR:
+            return self.fail("control handover timeout or not airborne")
+        if not self.switched or min(self.times[k] for k in ("state", "ready")) < self.switch_at:
+            return
+        if self.phase == "PAUSING" and self.ctrl == "PAUSED" and not self.ready:
+            self.phase, self.switch_at, self.switched = "RESUMING", now, False
+            return Command("RESUME")
+        if self.phase == "RESUMING" and self.ctrl == "HOVER" and self.ready:
+            self.phase, self.switch_at = "TRACK", now
+            self.guide.last_sample = ros
+            self.pending = None
+            return self._track(now, ros_ns, ros)
+
+    def _track(self, now, ros_ns, ros):
+        if self.landed_state != AIR:
+            return self.fail("airborne state lost during approach")
+        if not self.velocity_owned and now - self.switch_at >= 0.75:
+            return self.fail("velocity control not acknowledged")
+        age = self.cfg.approach.observation_max_age_s
+        if (not self.velocity_owned or not self._fresh("image", now, ros, age)
+                or now - self.guide.last_valid > age and self.pending is None):
+            self.velocity_cmd = STOP
+            self.guide.clear()
+        elif self.pending is not None:
+            fix, self.pending = self.pending, None
+            decision = self.guide.update(fix, Nav(*self.pose, self.speed), True, ros, now, tracking=True)
+            self.velocity_cmd = decision.velocity if decision else STOP
+            if decision:
+                self.decision = decision
+                if decision.action == "LAND":
+                    return self._land(now, ros)
+        if now - self.vel_at >= 0.045 and ros_ns > self.vel_stamp:
+            self.vel_at, self.vel_stamp = now, ros_ns
+            return Command("VELOCITY", (ros_ns, self.velocity_cmd))
+
+    def _landing(self, now, servo_ready):
+        if now - self.land_at >= self.route.landing:
+            return self.fail("landing timeout")
+        if not self.land_accepted:
+            if now - self.land_at >= 2.0:
+                self.fail("landing RPC timeout")
+            return
+        if self.ctrl != "LANDED":
+            return
+        if self.emergency:
+            return self.fail("waypoint timeout, contingency landing confirmed")
+        if (self.disarmed and not self.armed and self.landed_state == GROUND
+                and self.stamps["ground"] > self.land_ros and self.times["state"] >= self.land_at):
+            if self.inhibit:
+                return self.fail(self.inhibit)
+            if self.pose[2] - self.guide.lock.center[2] > self.cfg.release.landed_max_height_m:
+                return self.fail("height inconsistent with touchdown")
+            if not servo_ready:
+                return self.fail("no servo/ACK link at touchdown")
+            self.phase, self.delay_at = "DELAY", now
+
+    def tick(self, now, ros_ns, flight_links=True, servo_ready=True):
+        """Return at most one command. The adapter publishes it under the same lock."""
+        if self.done:
+            return
+        if self.phase == "ACK":
+            if now - self.release_at >= self.cfg.release.ack_timeout_s:
+                self.fail("servo ACK timeout, result unknown, no retry")
+            return
+        ros = ros_ns * 1e-9
+        if ros < getattr(self, "_last_ros", 0):
+            return self.fail("ROS clock moved backwards")
+        self._last_ros = ros
+        status = now - min(self.times.get(k, -INF) for k in ("ready", "state")) < 1.0
+        telemetry = (self.connected and self._fresh("fcu", now, ros, 2.5)
+                     and self._fresh("ground", now, ros, 2.5))
+        if self.phase == "WAIT":
+            if now - self.start >= self.route.startup:
+                return self.fail("startup timeout, check controller, telemetry, camera and servo")
+            if (ros_ns > 0 and flight_links and servo_ready and status and telemetry
+                    and self.landed_state in (GROUND, AIR)
+                    and self.ctrl == "HOVER" and self.ready and self.armed and self.mode == "OFFBOARD"
+                    and self._fresh("pose", now, ros, 0.5) and self._fresh("velocity", now, ros, 0.5)
+                    and self.camera_ready
+                    and self._fresh("image", now, ros, self.cfg.approach.observation_max_age_s)):
+                self.phase = "ROUTE"
+                return self._route_goal(now, ros_ns)
+            return
+        if not status or not telemetry:
+            return self.fail("stale controller or FCU telemetry")
+        if self.phase in FLIGHT:
+            if not flight_links:
+                return self.fail("lost controller connection")
+            return self._flight(now, ros_ns, ros)
+        if not self.emergency and not self._fresh("pose", now, ros, 0.5):
+            self.inhibit = "landing pose unavailable"
+        if self.phase == "LANDING":
+            return self._landing(now, servo_ready)
+        if self.phase == "DELAY":
+            if self.inhibit:
+                return self.fail(self.inhibit)
+            if self.armed or self.ctrl != "LANDED" or self.landed_state != GROUND or not servo_ready:
+                return self.fail("lost interlock during pusher delay")
+            deadline = self.delay_at + self.cfg.release.post_disarm_delay_s
+            # Require post-delay updates, not only cached pre-delay status.
+            if min(self.times[k] for k in ("state", "fcu", "ground", "pose")) >= deadline:
+                self.phase, self.release_at = "ACK", now
+                return Command("RELEASE", [self.release_id] + self.cfg.release.angles_deg)

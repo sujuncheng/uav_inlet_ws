@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<package format="2">
+  <name>inlet_vision</name>
+  <version>0.1.0</version>
+  <description>Four QR board localization with calibrated downward camera and synchronized poses.</description>
+  <maintainer email="uav-team@local.dev">uav_team</maintainer>
+  <license>BSD-3-Clause</license>
+  <buildtool_depend>catkin</buildtool_depend>
+  <depend>geometry_msgs</depend>
+  <depend>std_msgs</depend>
+  <build_depend>message_generation</build_depend>
+  <exec_depend>rospy</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>cv_bridge</exec_depend>
+  <exec_depend>message_filters</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-opencv</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>zbar</exec_depend>
+  <exec_depend>python3-pyzbar</exec_depend>
+  <exec_depend>message_runtime</exec_depend>
+</package>

@@ -1,0 +1,13 @@
+<launch>
+  <arg name="board" default="$(find inlet_vision)/config/board.yaml"/>
+  <arg name="optical_frame" default="camera_optical_frame"/>
+  <arg name="image" default="/usb_cam/image_raw"/>
+  <arg name="info" default="/usb_cam/camera_info"/>
+  <node pkg="inlet_vision" type="inlet_detector.py" name="inlet_detector"
+        output="screen" required="true" clear_params="true">
+    <param name="board_file" type="str" value="$(arg board)"/>
+    <param name="optical_frame" type="str" value="$(arg optical_frame)"/>
+    <remap from="/usb_cam/image_raw" to="$(arg image)"/>
+    <remap from="/usb_cam/camera_info" to="$(arg info)"/>
+  </node>
+</launch>

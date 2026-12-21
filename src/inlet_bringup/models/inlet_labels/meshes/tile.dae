@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+  <asset>
+    <created>2026-12-21T00:00:00Z</created>
+    <modified>2026-12-21T00:00:00Z</modified>
+    <unit name="meter" meter="1"/><up_axis>Z_UP</up_axis>
+  </asset>
+  <!-- One metre unit square. Image top is +X, left is +Y. TL BL BR TR. -->
+  <library_geometries><geometry id="qr" name="qr"><mesh>
+    <source id="coord">
+      <float_array id="coord-data" count="12">.5 .5 0 -.5 .5 0 -.5 -.5 0 .5 -.5 0</float_array>
+      <technique_common><accessor source="#coord-data" count="4" stride="3">
+        <param type="float" name="X"/><param type="float" name="Y"/><param type="float" name="Z"/>
+      </accessor></technique_common>
+    </source>
+    <source id="normal">
+      <float_array id="normal-data" count="3">0 0 1</float_array>
+      <technique_common><accessor source="#normal-data" count="1" stride="3">
+        <param type="float" name="X"/><param type="float" name="Y"/><param type="float" name="Z"/>
+      </accessor></technique_common>
+    </source>
+    <source id="uv">
+      <float_array id="uv-data" count="8">0 1 0 0 1 0 1 1</float_array>
+      <technique_common><accessor source="#uv-data" count="4" stride="2">
+        <param type="float" name="S"/><param type="float" name="T"/>
+      </accessor></technique_common>
+    </source>
+    <vertices id="quad"><input semantic="POSITION" source="#coord"/></vertices>
+    <triangles count="2">
+      <input semantic="VERTEX" source="#quad" offset="0"/>
+      <input semantic="NORMAL" source="#normal" offset="1"/>
+      <input semantic="TEXCOORD" source="#uv" offset="2" set="0"/>
+      <p>0 0 0 1 0 1 2 0 2 0 0 0 2 0 2 3 0 3</p>
+    </triangles>
+  </mesh></geometry></library_geometries>
+  <library_visual_scenes><visual_scene id="field">
+    <node id="tile"><instance_geometry url="#qr"/></node>
+  </visual_scene></library_visual_scenes>
+  <scene><instance_visual_scene url="#field"/></scene>
+</COLLADA>
