@@ -39,7 +39,8 @@ class Fixture:
         self.rows.writerow(("stamp", "phase", "valid", "reason", "mask", "rms", "cx", "cy", "cz",
                             "yaw_deg", "px", "py", "pz", "true_x", "true_y", "true_z"))
         self.local = [0., 0., 0.]
-        self.center = np.array(rospy.get_param("/inlet_sim/station/center_m"))
+        self.deck = np.array(rospy.get_param("/inlet_sim/station/center_m"), dtype=float)
+        self.center = self.deck + [0., 0., rospy.get_param("/inlet_sim/station/label_lift_m")]
         self.yaw = math.radians(rospy.get_param("/inlet_sim/station/yaw_deg"))
         self.profile = rospy.get_param("/inlet_sim/camera")
         self.visible = rospy.get_param("~visible", "UDLR")
@@ -211,7 +212,8 @@ class Fixture:
                       waypoint_count_at_visual=self.visual_after, goals=[p for _, p in self.goals],
                       reached=len(self.reached), angles_deg=list(msg.data[1:]),
                       camera=self.camera, synchronized_frames=self.frames, valid_visual_frames=self.good_frames,
-                      airframe='iris_downward_depth_camera', board_xyz=self.center.tolist(), base_xyz=pos.tolist(),
+                      airframe='iris_downward_depth_camera', deck_xyz=self.deck.tolist(),
+                      board_xyz=self.center.tolist(), base_xyz=pos.tolist(),
                       error_xy_m=float(np.linalg.norm(pos[:2] - self.center[:2])),
                       yaw_error_deg=math.degrees(math.atan2(math.sin(yaw-self.yaw), math.cos(yaw-self.yaw))),
                       controller=self.controller, armed=self.fcu.armed if self.fcu else None,

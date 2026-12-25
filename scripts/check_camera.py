@@ -9,10 +9,12 @@ import time
 import rosgraph
 
 
-def main(folder, launch):
+def main(folder, launch, before_control=False):
     master = rosgraph.Master("/inlet_camera_check")
     topics = ["/iris/camera/rgb/image_raw", "/iris/camera/rgb/camera_info"]
-    required = ("/inlet/observation", "/mavros/setpoint_raw/local", "/inlet_sim/servo/ack")
+    required = ("/inlet/observation", "/inlet_sim/servo/ack")
+    if not before_control:
+        required += ("/mavros/setpoint_raw/local",)
     deadline = time.monotonic() + 45
     snapshot = folder / "camera.json"
     pubs = {}
@@ -40,4 +42,4 @@ def main(folder, launch):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), int(sys.argv[2]))
+    main(Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3:] == ["--before-control"])

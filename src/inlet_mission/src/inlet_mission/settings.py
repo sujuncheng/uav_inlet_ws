@@ -82,10 +82,13 @@ class Settings:
     station: str
     approach: Approach
     release: Release
+    sim_auto_start: bool = True
 
     def __post_init__(self):
         if type(self.physical_verified) is not bool:
             raise ValueError("physical_verified must be boolean")
+        if type(self.sim_auto_start) is not bool:
+            raise ValueError("sim_auto_start must be boolean")
         station_id(self.station)
         if self.release.capture_radius_m < self.approach.final_xy_tolerance_m:
             raise ValueError("pusher capture radius smaller than handoff tolerance")

@@ -1,0 +1,14 @@
+# FI675 仿真板。俯视检修门在下，U 朝向检修门对边，D 靠检修门。
+# 俯视平台。板坐标 +X 指上 U，+Y 指左 L，+Z 朝天。数值单位 m。
+# 码体为 21 × 21 个模块，外围各留 4 个模块白边，实物总边长 = 码体边长 × 29/21。
+# 修改后同步更新仿真纹理。四张码的文字方向相同，中心按十字对称贴放。
+station: FI675
+symbol_size_m: 0.0525
+radius_ud_m: 0.0825
+radius_lr_m: 0.0825
+min_codes: 3
+min_side_px: 44
+max_rms_px: 3.0
+max_corner_px: 7.0
+min_camera_height_m: 0.30
+max_camera_height_m: 2.2

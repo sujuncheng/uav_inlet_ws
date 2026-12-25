@@ -1,10 +1,11 @@
-# 仅供 Gazebo。码贴真实尺寸从 inlet_vision/config/board.yaml 读取。
+# Gazebo 世界坐标，单位 m。起点 (0, 0, 0)，机头沿 +X，左侧为 +Y。
 station:
-  center_m: [0.140, -0.095, 0.004]   # 世界坐标，码面比承重面高 4 mm
-  yaw_deg: 12.0
+  center_m: [2.0, 2.0, 0.400]   # 进料口中心所在的承重台面，Z 同时决定机柜高度
+  label_lift_m: 0.001           # 贴图略高于孔口和槽，避免同面闪烁，不参与碰撞
+  yaw_deg: 20.0                 # 保留进场航向差，末点由视觉转向 U
 camera:
-  position_flu_m: [0.108, 0.0, -0.010]   # 保留 iris_downward_depth_camera 光心，镜头正下视
-  width: 960
-  height: 720
-  focal_px: 450.0           # 4:3 画幅为低空后方的码留出余量
-  fps: 10.0
+  position_flu_m: [0.108, 0.0, -0.010]
+  width: 1600
+  height: 1200
+  focal_px: 1000.0              # FI675 近孔小码的仿真相机，实机须使用实际标定
+  fps: 20.0

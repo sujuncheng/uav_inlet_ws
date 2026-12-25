@@ -1,39 +1,29 @@
 {
-  "velocity_commands": 534,
-  "descent_commands": 51,
-  "first_velocity_after": 5,
+  "velocity_commands": 648,
+  "descent_commands": 52,
+  "first_velocity_after": 3,
   "commands": 1,
-  "ground_delay_s": 6.0036472140000114,
+  "ground_delay_s": 5.986863337000159,
   "protocol_ok": true,
-  "waypoint_count_at_visual": 5,
+  "waypoint_count_at_visual": 3,
   "goals": [
     [
       0.0,
       0.0,
-      1.0
+      1.1
     ],
     [
-      1.0,
+      2.0,
       0.0,
-      1.0
+      1.1
     ],
     [
-      1.0,
-      1.0,
-      1.0
-    ],
-    [
-      0.0,
-      1.0,
-      1.0
-    ],
-    [
-      0.0,
-      0.0,
-      1.0
+      2.0,
+      2.0,
+      1.1
     ]
   ],
-  "reached": 5,
+  "reached": 3,
   "angles_deg": [
     145,
     90,
@@ -43,15 +33,15 @@
     "source": "/gazebo",
     "info_source": "/gazebo",
     "frame": "camera_optical_frame",
-    "width": 960,
-    "height": 720,
+    "width": 1600,
+    "height": 1200,
     "K": [
-      450.0000413353701,
+      1000.0019315605579,
       0.0,
-      480.5,
+      800.5,
       0.0,
-      450.0000413353701,
-      360.5,
+      1000.0019315605579,
+      600.5,
       0.0,
       0.0,
       1.0
@@ -67,20 +57,25 @@
     "info": "/iris/camera/rgb/camera_info"
   },
   "synchronized_frames": 749,
-  "valid_visual_frames": 277,
+  "valid_visual_frames": 335,
   "airframe": "iris_downward_depth_camera",
+  "deck_xyz": [
+    2.0,
+    2.0,
+    0.4
+  ],
   "board_xyz": [
-    0.14,
-    -0.095,
-    0.004
+    2.0,
+    2.0,
+    0.401
   ],
   "base_xyz": [
-    0.16941803058185229,
-    -0.11097786565516823,
-    0.053514084917797175
+    2.0320946091775984,
+    1.978332190157231,
+    0.45351408520612224
   ],
-  "error_xy_m": 0.03347704757306714,
-  "yaw_error_deg": 0.01065417283737918,
+  "error_xy_m": 0.03872412583448696,
+  "yaw_error_deg": 0.0014245752656952806,
   "controller": "LANDED",
   "armed": false,
   "ground": 1,

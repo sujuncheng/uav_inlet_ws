@@ -11,123 +11,119 @@
     </light>
     <gui>
       <camera name="inlet_overview">
-        <pose>-1.89 -1.20 2.15 0 0.650 0.498</pose>
+        <pose>3.85 -1.85 3.05 0 0.538 2.35619449</pose>
         <view_controller>orbit</view_controller>
       </camera>
     </gui>
-    <!-- Rendering-only station. The flat deck below provides all contacts. -->
+    <!-- Model origin is the centre of the top face. Ground and cabinet have separate contacts. -->
     <model name="inlet_platform">
       <static>true</static>
-      <pose>0.14 -0.095 0 0 0 0.2094395102</pose>
+      <pose>2 2 0.400 0 0 0.2094395102</pose>
       <link name="body">
+        <!-- 675-675-400.STEP, dimensions in m. Local +X = -STEP X, +Y = STEP Z.
+             Only the solid cabinet supports the vehicle. Top details are static visuals. -->
+        <collision name="cabinet_contact">
+          <pose>0 0 -0.200 0 0 0</pose>
+          <geometry><box><size>0.675 0.675 0.400</size></box></geometry>
+          <surface>
+            <friction><ode><mu>1</mu><mu2>1</mu2></ode></friction>
+            <contact><ode><kp>12000</kp><kd>135</kd><min_depth>0.0001</min_depth></ode></contact>
+          </surface>
+        </collision>
+        <!-- End the base under the 2 mm lid. No overlapping faces in the camera depth buffer. -->
         <visual name="base">
-          <pose>0 0 -0.010 0 0 0</pose><cast_shadows>false</cast_shadows>
-          <geometry><box><size>0.94 0.94 0.022</size></box></geometry>
-          <material><ambient>0.046 0.075 0.090 1</ambient><diffuse>0.046 0.075 0.090 1</diffuse></material>
+          <pose>0 0 -0.201 0 0 0</pose><cast_shadows>false</cast_shadows>
+          <geometry><box><size>0.675 0.675 0.398</size></box></geometry>
+          <material><ambient>0.15 0.19 0.20 1</ambient><diffuse>0.15 0.19 0.20 1</diffuse></material>
         </visual>
         <visual name="landing_surface">
-          <pose>0 0 0.0015 0 0 0</pose><cast_shadows>false</cast_shadows>
-          <geometry><box><size>0.82 0.82 0.001</size></box></geometry>
-          <material><ambient>0.18 0.25 0.28 1</ambient><diffuse>0.18 0.25 0.28 1</diffuse></material>
-        </visual>
-        <visual name="collar">
-          <pose>0 0 0.0023 0 0 0</pose><cast_shadows>false</cast_shadows>
-          <geometry><cylinder><radius>0.09</radius><length>0.0003</length></cylinder></geometry>
-          <material><ambient>0.51 0.60 0.62 1</ambient><diffuse>0.51 0.60 0.62 1</diffuse></material>
-        </visual>
-        <visual name="guide">
-          <pose>0 0 0.0027 0 0 0</pose><cast_shadows>false</cast_shadows>
-          <geometry><cylinder><radius>0.08</radius><length>0.0003</length></cylinder></geometry>
-          <material><ambient>0.94 0.41 0.055 1</ambient><diffuse>0.94 0.41 0.055 1</diffuse></material>
+          <pose>0 0 -0.001 0 0 0</pose><cast_shadows>false</cast_shadows>
+          <geometry><box><size>0.6714 0.671576 0.002</size></box></geometry>
+          <material><ambient>0.39 0.44 0.45 1</ambient><diffuse>0.39 0.44 0.45 1</diffuse></material>
         </visual>
         <visual name="mouth">
-          <pose>0 0 0.0031 0 0 0</pose><cast_shadows>false</cast_shadows>
-          <geometry><cylinder><radius>0.07</radius><length>0.0003</length></cylinder></geometry>
-          <material><ambient>0.009 0.013 0.018 1</ambient><diffuse>0.009 0.013 0.018 1</diffuse></material>
+          <pose>0 0 0.00030 0 0 0</pose><cast_shadows>false</cast_shadows>
+          <geometry><cylinder><radius>0.04</radius><length>0.0003</length></cylinder></geometry>
+          <material><ambient>0.018 0.030 0.038 1</ambient><diffuse>0.018 0.030 0.038 1</diffuse></material>
         </visual>
-        <visual name="rail_x0">
-          <pose>-0.433 0 0.006 0 0 0</pose><cast_shadows>false</cast_shadows>
-          <geometry><box><size>0.048 0.775 0.012</size></box></geometry>
-          <material><ambient>0.51 0.60 0.62 1</ambient><diffuse>0.51 0.60 0.62 1</diffuse></material>
+        <visual name="slot_left">
+          <pose>0.048 0.225 0.00030 0 0 0</pose><cast_shadows>false</cast_shadows>
+          <geometry><box><size>0.005 0.2 0.0003</size></box></geometry>
+          <material><ambient>0.018 0.030 0.038 1</ambient><diffuse>0.018 0.030 0.038 1</diffuse></material>
         </visual>
-        <visual name="rail_y0">
-          <pose>0 -0.433 0.006 0 0 0</pose><cast_shadows>false</cast_shadows>
-          <geometry><box><size>0.775 0.048 0.012</size></box></geometry>
-          <material><ambient>0.51 0.60 0.62 1</ambient><diffuse>0.51 0.60 0.62 1</diffuse></material>
+        <visual name="slot_front">
+          <pose>0.225 0.048 0.00030 0 0 0</pose><cast_shadows>false</cast_shadows>
+          <geometry><box><size>0.2 0.005 0.0003</size></box></geometry>
+          <material><ambient>0.018 0.030 0.038 1</ambient><diffuse>0.018 0.030 0.038 1</diffuse></material>
         </visual>
-        <visual name="clamp_x0">
-          <pose>-0.415 0 0.021 0 0 0</pose><cast_shadows>false</cast_shadows>
-          <geometry><box><size>0.064 0.34 0.023</size></box></geometry>
-          <material><ambient>0.94 0.41 0.055 1</ambient><diffuse>0.94 0.41 0.055 1</diffuse></material>
+        <visual name="bracket_left">
+          <pose>0.048 0.252782 0.0127285 0 0 0</pose><cast_shadows>false</cast_shadows>
+          <geometry><box><size>0.003 0.018 0.025457</size></box></geometry>
+          <material><ambient>0.60 0.66 0.67 1</ambient><diffuse>0.60 0.66 0.67 1</diffuse></material>
         </visual>
-        <visual name="clamp_y0">
-          <pose>0 -0.415 0.021 0 0 0</pose><cast_shadows>false</cast_shadows>
-          <geometry><box><size>0.34 0.064 0.023</size></box></geometry>
-          <material><ambient>0.94 0.41 0.055 1</ambient><diffuse>0.94 0.41 0.055 1</diffuse></material>
+        <visual name="bracket_front">
+          <pose>0.201775 0.048 0.0127285 0 0 0</pose><cast_shadows>false</cast_shadows>
+          <geometry><box><size>0.018 0.003 0.025457</size></box></geometry>
+          <material><ambient>0.60 0.66 0.67 1</ambient><diffuse>0.60 0.66 0.67 1</diffuse></material>
         </visual>
-        <visual name="pad_x0">
-          <pose>-0.382 0 0.022 0 0 0</pose><cast_shadows>false</cast_shadows>
-          <geometry><box><size>0.012 0.30 0.032</size></box></geometry>
-          <material><ambient>0.046 0.075 0.090 1</ambient><diffuse>0.046 0.075 0.090 1</diffuse></material>
+        <visual name="bar_left">
+          <pose>0 0.252782 0.030457 0 0 0</pose><cast_shadows>false</cast_shadows>
+          <geometry><box><size>0.25 0.018 0.01</size></box></geometry>
+          <material><ambient>0.16 0.21 0.23 1</ambient><diffuse>0.16 0.21 0.23 1</diffuse></material>
         </visual>
-        <visual name="pad_y0">
-          <pose>0 -0.382 0.022 0 0 0</pose><cast_shadows>false</cast_shadows>
-          <geometry><box><size>0.30 0.012 0.032</size></box></geometry>
-          <material><ambient>0.046 0.075 0.090 1</ambient><diffuse>0.046 0.075 0.090 1</diffuse></material>
+        <visual name="bar_front">
+          <pose>0.201775 0 0.030457 0 0 0</pose><cast_shadows>false</cast_shadows>
+          <geometry><box><size>0.018 0.25 0.01</size></box></geometry>
+          <material><ambient>0.16 0.21 0.23 1</ambient><diffuse>0.16 0.21 0.23 1</diffuse></material>
         </visual>
-        <visual name="rail_x1">
-          <pose>0.433 0 0.006 0 0 0</pose><cast_shadows>false</cast_shadows>
-          <geometry><box><size>0.048 0.775 0.012</size></box></geometry>
-          <material><ambient>0.51 0.60 0.62 1</ambient><diffuse>0.51 0.60 0.62 1</diffuse></material>
+        <visual name="slot_right">
+          <pose>0.048 -0.225 0.00030 0 0 0</pose><cast_shadows>false</cast_shadows>
+          <geometry><box><size>0.005 0.2 0.0003</size></box></geometry>
+          <material><ambient>0.018 0.030 0.038 1</ambient><diffuse>0.018 0.030 0.038 1</diffuse></material>
         </visual>
-        <visual name="rail_y1">
-          <pose>0 0.433 0.006 0 0 0</pose><cast_shadows>false</cast_shadows>
-          <geometry><box><size>0.775 0.048 0.012</size></box></geometry>
-          <material><ambient>0.51 0.60 0.62 1</ambient><diffuse>0.51 0.60 0.62 1</diffuse></material>
+        <visual name="slot_rear">
+          <pose>-0.225 0.048 0.00030 0 0 0</pose><cast_shadows>false</cast_shadows>
+          <geometry><box><size>0.2 0.005 0.0003</size></box></geometry>
+          <material><ambient>0.018 0.030 0.038 1</ambient><diffuse>0.018 0.030 0.038 1</diffuse></material>
         </visual>
-        <visual name="clamp_x1">
-          <pose>0.415 0 0.021 0 0 0</pose><cast_shadows>false</cast_shadows>
-          <geometry><box><size>0.064 0.34 0.023</size></box></geometry>
-          <material><ambient>0.94 0.41 0.055 1</ambient><diffuse>0.94 0.41 0.055 1</diffuse></material>
+        <visual name="bracket_right">
+          <pose>0.048 -0.252782 0.0127285 0 0 0</pose><cast_shadows>false</cast_shadows>
+          <geometry><box><size>0.003 0.018 0.025457</size></box></geometry>
+          <material><ambient>0.60 0.66 0.67 1</ambient><diffuse>0.60 0.66 0.67 1</diffuse></material>
         </visual>
-        <visual name="clamp_y1">
-          <pose>0 0.415 0.021 0 0 0</pose><cast_shadows>false</cast_shadows>
-          <geometry><box><size>0.34 0.064 0.023</size></box></geometry>
-          <material><ambient>0.94 0.41 0.055 1</ambient><diffuse>0.94 0.41 0.055 1</diffuse></material>
+        <visual name="bracket_rear">
+          <pose>-0.201775 0.048 0.0127285 0 0 0</pose><cast_shadows>false</cast_shadows>
+          <geometry><box><size>0.018 0.003 0.025457</size></box></geometry>
+          <material><ambient>0.60 0.66 0.67 1</ambient><diffuse>0.60 0.66 0.67 1</diffuse></material>
         </visual>
-        <visual name="pad_x1">
-          <pose>0.382 0 0.022 0 0 0</pose><cast_shadows>false</cast_shadows>
-          <geometry><box><size>0.012 0.30 0.032</size></box></geometry>
-          <material><ambient>0.046 0.075 0.090 1</ambient><diffuse>0.046 0.075 0.090 1</diffuse></material>
+        <visual name="bar_right">
+          <pose>0 -0.252782 0.030457 0 0 0</pose><cast_shadows>false</cast_shadows>
+          <geometry><box><size>0.25 0.018 0.01</size></box></geometry>
+          <material><ambient>0.16 0.21 0.23 1</ambient><diffuse>0.16 0.21 0.23 1</diffuse></material>
         </visual>
-        <visual name="pad_y1">
-          <pose>0 0.382 0.022 0 0 0</pose><cast_shadows>false</cast_shadows>
-          <geometry><box><size>0.30 0.012 0.032</size></box></geometry>
-          <material><ambient>0.046 0.075 0.090 1</ambient><diffuse>0.046 0.075 0.090 1</diffuse></material>
-        </visual>
-        <visual name="front">
-          <pose>0.34 0 0.0028 0 0 0</pose><cast_shadows>false</cast_shadows>
-          <geometry><box><size>0.016 0.09 0.0008</size></box></geometry>
-          <material><ambient>0.1 0.85 0.74 1</ambient><diffuse>0.1 0.85 0.74 1</diffuse></material>
+        <visual name="bar_rear">
+          <pose>-0.201775 0 0.030457 0 0 0</pose><cast_shadows>false</cast_shadows>
+          <geometry><box><size>0.018 0.25 0.01</size></box></geometry>
+          <material><ambient>0.16 0.21 0.23 1</ambient><diffuse>0.16 0.21 0.23 1</diffuse></material>
         </visual>
       </link>
     </model>
     <include>
       <uri>model://inlet_labels</uri><name>inlet_labels</name>
-      <pose>0.14 -0.095 0.004 0 0 0.2094395102</pose>
+      <pose>2 2 0.401 0 0 0.2094395102</pose>
     </include>
-    <!-- A level pad with finite contact stiffness. The printed ink does not collide. -->
-    <model name="deck">
+    <!-- Ground at z = 0, including the takeoff area. -->
+    <model name="ground">
       <static>true</static>
       <link name="surface">
-        <collision name="deck_contact">
+        <collision name="ground_contact">
           <geometry><plane><normal>0 0 1</normal><size>20 20</size></plane></geometry>
           <surface>
             <friction><ode><mu>1</mu><mu2>1</mu2></ode></friction>
             <contact><ode><kp>12000</kp><kd>135</kd><min_depth>0.0001</min_depth></ode></contact>
           </surface>
         </collision>
-        <visual name="deck_visual">
+        <visual name="ground_visual">
           <geometry><plane><normal>0 0 1</normal><size>20 20</size></plane></geometry>
           <material><ambient>0.30 0.34 0.37 1</ambient></material>
         </visual>

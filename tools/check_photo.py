@@ -10,11 +10,10 @@ import numpy as np
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 sys.path[:0] = [str(SRC / pkg / "src") for pkg in ("inlet_vision", "inlet_mission")]
-from bench_camera import level_camera, read_camera, sim_camera  # noqa: E402
-from inlet_vision.board import Board, DIRECTIONS  # noqa: E402
+from bench_camera import level_camera, load_target, read_camera, sim_camera, sim_target_pose  # noqa: E402
+from inlet_vision.board import DIRECTIONS  # noqa: E402
 from inlet_vision.decode import detect  # noqa: E402
 from inlet_vision.geometry import estimate  # noqa: E402
-from inlet_mission.settings import Settings  # noqa: E402
 
 
 def report(board, settings, camera, image):
@@ -65,8 +64,8 @@ def main():
     source.add_argument("--photo", type=Path, help="无裁切、无旋转、未去畸变的照片")
     parser.add_argument("--calibration", type=Path)
     parser.add_argument("--mount", nargs=7, type=float, metavar=("X", "Y", "Z", "QX", "QY", "QZ", "QW"))
-    parser.add_argument("--board", type=Path, default=SRC / "inlet_vision/config/board.yaml")
-    parser.add_argument("--config", type=Path, default=SRC / "inlet_mission/config/mission.yaml")
+    parser.add_argument("--board", type=Path)
+    parser.add_argument("--config", type=Path)
     parser.add_argument("--output", type=Path, help="另存标注图，支持 PNG 或 JPG")
     args = parser.parse_args()
     if args.sim and (args.calibration or args.mount):
@@ -76,13 +75,13 @@ def main():
     if args.output and (args.output.suffix.lower() not in (".png", ".jpg", ".jpeg")
                         or (args.photo and args.output.resolve() == args.photo.resolve())):
         parser.error("请指定独立的 PNG 或 JPG 输出文件")
-    board = Board.load(args.board)
-    settings = Settings.load(args.config)
+    board, settings = load_target(args.sim, args.board, args.config)
     if args.sim:
         from inlet_vision.synthetic import Station
         camera = level_camera(*sim_camera())
-        station = Station(board, SRC / "inlet_vision/markers")
-        image = station.render(camera, np.array([0.14, -0.095, -1.0]), math.radians(12.))
+        station = Station(board, SRC / "inlet_bringup/models/inlet_labels/materials/textures")
+        center, yaw = sim_target_pose()
+        image = station.render(camera, center, math.radians(yaw))
     else:
         camera = level_camera(*read_camera(args.calibration, args.mount))
         image = cv2.imread(str(args.photo), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)

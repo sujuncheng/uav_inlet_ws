@@ -1,0 +1,9 @@
+<launch>
+  <!-- Shared by the normal launch and the manual recording start. -->
+  <arg name="auto_start" default="false"/>
+  <include file="$(find uav_ctrl)/launch/ctrl.launch">
+    <arg name="if_physical" value="false"/>
+    <arg name="sim_auto_start" value="$(arg auto_start)"/>
+    <arg name="goal_heartbeat_timeout" value="1.0"/>
+  </include>
+</launch>

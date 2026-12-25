@@ -19,12 +19,14 @@ from inlet_vision.synthetic import Station
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tools")]
 import scene
-from bench_camera import level_camera, sim_camera
+from bench_camera import level_camera, load_target, sim_camera, sim_target_pose
+from check_view import check as check_view
 
 
 class CameraSceneTest(unittest.TestCase):
     def setUp(self):
-        self.board = Board.load(scene.VISION / "config/board.yaml")
+        self.board = Board.load(scene.BRINGUP / "config/board.yaml")
+        self.textures = scene.BRINGUP / "models/inlet_labels/materials/textures"
         self.config = read_yaml(scene.BRINGUP / "config/simulation.yaml")
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -50,7 +52,7 @@ class CameraSceneTest(unittest.TestCase):
                 mat = vis.findtext("material/script/name")
                 self.assertIn("texture "+key+".png", material.split("material "+mat)[1].split("material ")[0])
                 texture = model / "materials/textures" / (key + ".png")
-                self.assertEqual(texture.read_bytes(), (scene.VISION / "markers" / texture.name).read_bytes())
+                self.assertEqual(texture.read_bytes(), (self.textures / texture.name).read_bytes())
                 self.assertEqual(detect(cv2.imread(str(texture)))[0][0], self.board.payload(key))
         with self.assertRaises(ValueError):
             scene.label_model(self.root, self.board, "UUD")
@@ -66,7 +68,7 @@ class CameraSceneTest(unittest.TestCase):
         for vehicle in ("iris", "iris_vision"):
             run = self.root / vehicle
             run.mkdir()
-            scene.prepare(run, models, vehicle, "UDLR")
+            auto_start = scene.prepare(run, models, vehicle, "UDLR")
             airframe = ET.parse(run / "iris_downward_depth_camera.sdf")
             self.assertEqual(airframe.findtext("model/joint/child"), "depth_camera::link")
             self.assertEqual(airframe.findtext("model/joint/parent"), "iris::base_link")
@@ -85,13 +87,85 @@ class CameraSceneTest(unittest.TestCase):
             self.assertAlmostEqual(cfg["width"]/(2*math.tan(fov/2)), cfg["focal_px"])
             pose = ET.parse(run / "station.world").findtext("world/include[name='inlet_labels']/pose")
             values = [float(n) for n in pose.split()]
-            np.testing.assert_allclose(values[:3], self.config["station"]["center_m"])
-            self.assertAlmostEqual(math.degrees(values[5]), self.config["station"]["yaw_deg"])
+            site = self.config["station"]
+            x, y, height = site["center_m"]
+            np.testing.assert_allclose(values[:3], [x, y, height + site["label_lift_m"]])
+            self.assertAlmostEqual(math.degrees(values[5]), site["yaw_deg"])
+            original_mission = read_yaml(ROOT / "src/inlet_mission/config/mission.yaml")
+            expected = dict(original_mission, station=self.board.station, physical_verified=False)
+            self.assertEqual(read_yaml(run / "mission.yaml"), expected)
+            self.assertIs(auto_start, expected.get("sim_auto_start", True))
         self.assertEqual(before, [p.read_bytes() for p in original])
+
+    def test_forward_then_left_to_fi675(self):
+        route = read_yaml(scene.BRINGUP / "config/waypoints.yaml")
+        self.assertEqual(route["frame_id"], "map")
+        self.assertEqual(route["waypoints"], [[0., 0., 1.1], [2., 0., 1.1], [2., 2., 1.1]])
+        x, y, height = self.config["station"]["center_m"]
+        self.assertEqual([x, y], route["waypoints"][-1][:2])
+        self.assertAlmostEqual(route["waypoints"][-1][2] - height, .7)
+        self.assertEqual(self.board.station, "FI675")
+        self.assertAlmostEqual(self.board.symbol_size_m, .0525)
+        self.assertAlmostEqual(self.board.paper_m, .0725)
+        self.assertAlmostEqual(self.board.radius_ud_m, .0825)
+        self.assertAlmostEqual(self.board.radius_lr_m, .0825)
+        center, angle = sim_target_pose()
+        np.testing.assert_allclose(center, [0., 0., -.699])
+        self.assertAlmostEqual(angle, self.config["station"]["yaw_deg"])
+
+    def test_all_four_labels_fit_at_approach_and_handoff(self):
+        board, settings = load_target(True, None, None)
+        self.assertEqual(settings.station, self.board.station)
+        self.assertFalse(settings.physical_verified)
+        center, yaw = sim_target_pose()
+        a = settings.approach
+        for height, angle, offset in [(-center[2], yaw, .15),
+                                      (a.handoff_height_m, -a.yaw_offset_deg, a.xy_tolerance_m)]:
+            count, side, margin = check_view(board, settings, *sim_camera(), height,
+                                             math.radians(angle), offset)
+            self.assertEqual(count, 4)
+            self.assertGreaterEqual(side, board.min_side_px)
+            self.assertGreater(margin, 0)
+
+    def test_raised_platform_contacts_and_detail(self):
+        def vector(node, tag):
+            return np.fromstring(node.findtext(tag), sep=" ")
+
+        site = self.config["station"]
+        self.assertEqual(site["center_m"], [2., 2., .4])
+        for x, y, height in (site["center_m"], [-1., 1., .52]):
+            root = scene.station_world(dict(site, center_m=[x, y, height]))
+            platform = root.find("world/model[@name='inlet_platform']")
+            self.assertEqual(platform.findtext("static"), "true")
+            origin = vector(platform, "pose")
+            np.testing.assert_allclose(origin, [x, y, height, 0, 0, math.radians(site["yaw_deg"])])
+            self.assertEqual(len(platform.findall(".//collision")), 1)
+            for part, offset in [("collision[@name='cabinet_contact']", 0.), ("visual[@name='base']", .002)]:
+                box = platform.find("link/" + part)
+                np.testing.assert_allclose(vector(box, "geometry/box/size"), [.675, .675, height - offset])
+                np.testing.assert_allclose(vector(box, "pose"), [0, 0, -(height + offset)/2, 0, 0, 0])
+            lid = platform.find("link/visual[@name='landing_surface']")
+            np.testing.assert_allclose(vector(lid, "geometry/box/size"), [.6714, .671576, .002])
+            self.assertAlmostEqual(vector(lid, "pose")[2], -.001)
+            self.assertIsNotNone(root.find("world/model[@name='ground']/link/collision/geometry/plane"))
+            labels = root.find("world/include[name='inlet_labels']")
+            np.testing.assert_allclose(vector(labels, "pose") - origin, [0, 0, site["label_lift_m"], 0, 0, 0])
+            self.assertEqual(platform.findtext("link/visual[@name='mouth']/geometry/cylinder/radius"), "0.04")
+            for name, pos, dims in [
+                    ("left", [0, .252782], [.25, .018]), ("right", [0, -.252782], [.25, .018]),
+                    ("front", [.201775, 0], [.018, .25]), ("rear", [-.201775, 0], [.018, .25])]:
+                bar = platform.find("link/visual[@name='bar_" + name + "']")
+                np.testing.assert_allclose(vector(bar, "pose")[:3], [*pos, .030457])
+                np.testing.assert_allclose(vector(bar, "geometry/box/size"), [*dims, .01])
+                slot = platform.find("link/visual[@name='slot_" + name + "']")
+                np.testing.assert_allclose(sorted(vector(slot, "geometry/box/size")[:2]), [.005, .2])
+        for change in (dict(center_m=[0, 0, 0]), dict(label_lift_m=0.), dict(yaw_deg=float("nan"))):
+            with self.assertRaises(ValueError):
+                scene.station_world(dict(site, **change))
 
     def test_overlay_keeps_raw_image_and_camera_geometry(self):
         camera = level_camera(*sim_camera())
-        site = Station(self.board, scene.VISION / "markers")
+        site = Station(self.board, self.textures)
         center = np.asarray([0.14, -0.095, -1.0])
         image = cv2.cvtColor(site.render(camera, center, math.radians(12)), cv2.COLOR_GRAY2BGR)
         original = image.copy()

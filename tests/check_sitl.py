@@ -27,7 +27,7 @@ def verify_camera(folder, data, config):
         import cv2
         from inlet_vision.board import Board
         from inlet_vision.decode import detect
-        board = Board.load(Path(__file__).resolve().parents[1] / "src/inlet_vision/config/board.yaml")
+        board = Board.load(Path(__file__).resolve().parents[1] / "src/inlet_bringup/config/board.yaml")
         expected = {board.payload(k) for k in data["markers"]}
         decoded = []
         for step in ("acquired", "low"):
@@ -45,17 +45,22 @@ def verify_camera(folder, data, config):
 
 def verify(path):
     data = json.loads(Path(path).read_text(encoding="utf8"))
-    folder = Path(__file__).resolve().parents[1] / "src/inlet_mission/config"
-    mission = yaml.safe_load((folder/"mission.yaml").read_text(encoding="utf8"))
-    waypoints = yaml.safe_load((folder/"waypoints.yaml").read_text(encoding="utf8"))["waypoints"]
+    src = Path(__file__).resolve().parents[1] / "src"
+    folder = src / "inlet_bringup/config"
+    mission = yaml.safe_load((src / "inlet_mission/config/mission.yaml").read_text())
+    waypoints = yaml.safe_load((folder / "waypoints.yaml").read_text())["waypoints"]
     count = len(waypoints)
-    simulation = yaml.safe_load((folder.parents[1] / "inlet_bringup/config/simulation.yaml").read_text())
+    simulation = yaml.safe_load((folder / "simulation.yaml").read_text())
+    x, y, top = simulation["station"]["center_m"]
+    lift = simulation["station"]["label_lift_m"]
     checks = {
         "route": data["goals"][:count] == [w[:3] for w in waypoints],
         "visual gate": data["waypoint_count_at_visual"] == count,
         "correction": count == data["first_velocity_after"] == data["reached"] == len(data["goals"])
                       and data["velocity_commands"] > 0 and data["descent_commands"] > 0,
         "ground": data["controller"] == "LANDED" and data["ground"] == 1 and data["armed"] is False,
+        "platform": data["deck_xyz"] == [x, y, top] and data["board_xyz"] == [x, y, top + lift]
+                    and 0.02 < data["base_xyz"][2] - top < 0.10,
         "pusher": data["ground_delay_s"] is not None and
                   data["ground_delay_s"] >= mission["release"]["post_disarm_delay_s"] - 0.05,
         "servo": data["commands"] == 1 and data["protocol_ok"] and

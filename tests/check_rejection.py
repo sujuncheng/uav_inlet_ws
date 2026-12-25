@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 import sys
 
+import yaml
+
 
 def verify(folder, scenario="two"):
     log = (folder / "mission.log").read_text(encoding="utf8")
@@ -30,8 +32,10 @@ def verify(folder, scenario="two"):
                   "once": result["commands"] == 1 and log.count("send servo") == 1,
                   "no false success": "servo ACK timeout" in log and "phase=COMPLETE" not in log}
     elif scenario == "two":
+        route = Path(__file__).resolve().parents[1] / "src/inlet_bringup/config/waypoints.yaml"
+        count = len(yaml.safe_load(route.read_text())["waypoints"])
         checks = {
-            "all five goals": "waypoint 5/5" in log and "phase=VISUAL" in log,
+            "all goals": f"waypoint {count}/{count}" in log and "phase=VISUAL" in log,
             "insufficient labels": any(row["phase"] == "VISUAL" and row["reason"] == "only 2 code(s)"
                                       for row in rows),
             "expected termination": "visual target lost" in log and "phase=FAILED" in log,

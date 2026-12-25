@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -eo pipefail
 [[ $$ == 1 && $# == 5 ]] || { echo '请从 start_sim.sh 启动隔离仿真' >&2; exit 2; }
+# The outer unshare process owns the session lock. Do not leak it to Gazebo / rqt
+# children that may still be closing after Ctrl+C has stopped the namespace owner.
+exec 9>&-
 ip link set lo up
 [[ "$(ip -o link show | wc -l)" == 1 ]] || exit 1
 run="$1"
@@ -19,7 +22,12 @@ source devel/setup.bash
 source "$px4/Tools/simulation/gazebo-classic/setup_gazebo.bash" "$px4" "$px4/build/px4_sitl_default" >/dev/null
 export ROS_PACKAGE_PATH="$ROS_PACKAGE_PATH:$px4:$px4/Tools/simulation/gazebo-classic/sitl_gazebo-classic"
 classic="$px4/Tools/simulation/gazebo-classic/sitl_gazebo-classic"
-python3 scripts/scene.py "$run" "$classic/models" "$model" "$visible"
+auto="$(python3 scripts/scene.py "$run" "$classic/models" "$model" "$visible")"
+case "$auto" in
+    true) defer=false ;;
+    false) defer=true ;;
+    *) echo "[SITL] 无效的 sim_auto_start" >&2; exit 2 ;;
+esac
 export GAZEBO_MODEL_PATH="$run/models:$GAZEBO_MODEL_PATH"
 unset ROS_HOSTNAME
 unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY
@@ -49,12 +57,13 @@ if command -v xdpyinfo >/dev/null; then
     xdpyinfo >/dev/null || { echo 'X/GLX 显示不可访问' >&2; exit 2; }
 fi
 viewers=()
-master="" launch="" rosout=""
+master="" launch="" control="" rosout=""
 cleanup() {
     local rc=$?
     trap - EXIT
     trap '' INT TERM HUP
     for app in "${viewers[@]}"; do kill -TERM "$app" 2>/dev/null || true; done
+    if [[ -n "$control" ]]; then kill -INT "$control" 2>/dev/null || true; fi
     if [[ -n "$launch" ]]; then
         kill -INT "$launch" 2>/dev/null || true
         timeout 12 tail --pid="$launch" -f /dev/null >/dev/null 2>&1 || true
@@ -82,10 +91,12 @@ rosout=$!
 roslaunch --sigint-timeout=4 --sigterm-timeout=2 inlet_bringup sitl.launch \
     result:="$run/result.json" visible:="$visible" model:="$model" gui:="$gui" \
     world:="$run/station.world" sdf:="$run/iris_downward_depth_camera.sdf" mount:="$(cat "$run/mount.txt")" \
-    auto_start:=true fault:="$fault" >"$run/platform.log" 2>&1 &
+    auto_start:="$auto" defer_control:="$defer" fault:="$fault" >"$run/platform.log" 2>&1 &
 launch=$!
 # The simulated station is a subscriber. Require the actual camera plugin as sole publisher.
-if ! python3 scripts/check_camera.py "$run" "$launch"; then
+camera_args=()
+if [[ "$defer" == true ]]; then camera_args+=(--before-control); fi
+if ! python3 scripts/check_camera.py "$run" "$launch" "${camera_args[@]}"; then
     echo "[SITL] Gazebo RGB 或相机标定检查失败。请检查 $run/platform.log" >&2
     exit 1
 fi
@@ -95,7 +106,16 @@ show_image() {
 }
 if [[ "$view" == raw || "$view" == both ]]; then show_image /iris/camera/rgb/image_raw raw; fi
 if [[ "$view" == debug || "$view" == both ]]; then show_image /inlet/debug_image debug; fi
-timeout -k 3 180 bash start_mission.sh --sim 2>&1 | tee "$run/mission.log"
+if [[ "$defer" == true ]]; then
+    # No controller, arming, or mission timeout while the operator prepares the recording.
+    python3 scripts/wait_for_start.py "$launch"
+    roslaunch --sigint-timeout=4 --sigterm-timeout=2 inlet_bringup sitl_controller.launch \
+        auto_start:=true >"$run/control.log" 2>&1 &
+    control=$!
+    python3 scripts/check_camera.py "$run" "$control"
+fi
+timeout -k 3 180 bash start_mission.sh --sim \
+    "$PWD/src/inlet_bringup/config/waypoints.yaml" "$run/mission.yaml" 2>&1 | tee "$run/mission.log"
 python3 tests/check_sitl.py "$run/result.json"
 if [[ "$keep" == true ]]; then
     echo "[SITL] 降落完成，保持场景。按 Ctrl+C 结束。"

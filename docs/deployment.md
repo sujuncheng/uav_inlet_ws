@@ -2,7 +2,7 @@
 
 ## 现场待测参数
 
-目前没有实机尺寸和机构数据。下表中的数值均用于仿真和首次排版。实测前保持 `physical_verified: false`。
+机库外形和推杆位置已有 STEP 图纸。下表是保留的 FI01 实机模板，机载相机和机构仍需实测。实测前保持 `physical_verified: false`。当前 FI675 仿真采用独立的小码、镜头和航线，见[仿真航线与高台](../README.md#仿真航线与高台)。
 
 | 要测什么 | 当前示例 | 填写位置与核验方法 |
 |---|---|---|
@@ -64,7 +64,9 @@ python3 tools/make_markers.py
 python3 tests/check_print.py
 ```
 
-仿真直接使用同一组 PNG。检查通过后，把 `board.yaml`、`src/inlet_vision/markers/` 和 `output/pdf/inlet_markers_A4.pdf` 一起提交。若站号也有变更，同时更新 `mission.yaml`。
+FI01 是保留的实机示例。检查通过后，把 `board.yaml`、`src/inlet_vision/markers/` 和 `output/pdf/inlet_markers_A4.pdf` 一起提交。若站号也有变更，同时更新 `mission.yaml`。
+
+Gazebo 仿真单独使用 [FI675 码板](../src/inlet_bringup/config/board.yaml)、[近孔纹理](../src/inlet_bringup/models/inlet_labels/materials/textures) 和[三点航线](../src/inlet_bringup/config/waypoints.yaml)。`check_view.py --sim` 和 `check_photo.py --sim` 会读取这些仿真参数。实物使用 FI675 时，需要为实拍检查与传感器启动指定对应的码板，并在现场任务配置里匹配站号。先复核相机、机库标高与推杆有效范围。
 
 **实测安装。** 相机固定朝下，二维码在同一水平面。相机标定分辨率、对焦和采集模式应与运行时一致。用底座 `uav_cam` 支持的 ROS 相机 YAML 文件，包含宽高、K、D、R、P。此节点处理原始、未预先去畸变的图像，支持 `plumb_bob` 和 `rational_polynomial`。鱼眼等其他模型需要先提供对应的正确整流与标定链路。
 
@@ -117,7 +119,7 @@ mkdir -p config/local
 cp -n src/inlet_mission/config/{mission,waypoints}.yaml config/local/
 ```
 
-1. 在 `config/local/waypoints.yaml` 填写场地航点，最后一个点落在码板上方。默认五点会执行一米见方的水平航线，必须先审核。若使用 `takeoff`，相对量由底座的 `relative_*` 配置决定。视觉速度始终为 map 坐标。
+1. 在 `config/local/waypoints.yaml` 填写场地航点，最后一个点落在码板上方。实机模板的五点会执行一米见方的水平航线，必须先审核。若使用 `takeoff`，相对量由底座的 `relative_*` 配置决定。视觉速度始终为 map 坐标。
 2. 在 `config/local/mission.yaml` 填写投放口偏移、相机允许的高度范围、航向、控制速度、容差及站号。用推杆收拢能力扣除余量后设置 `release.capture_radius_m`。按实际起落架和进料口平面高差设置 `landed_max_height_m`。实测最慢校位时间并留余量，设置 `post_disarm_delay_s`。当前没有推杆反馈，卡滞不能靠计时发现。
 3. 使用底座 `uav_servo/firmware` 下匹配 3 路或 6 路的固件。先拆桨、断开负载，核对固件上电 90° 姿态、机械限位、供电、串口和通道顺序。可用底座 `servo_test_3ch.py` 或 `servo_test_6ch.py` 单独台架检查，退出测试工具后才能运行任务。将所有通道的实际投放角写入 `angles_deg`，未动作通道也必须明确指定。
 4. 确认飞控降落和自动上锁配置，检查 `/mavros/extended_state` 确实报告着陆状态。参阅 [PX4 多旋翼降落模式](https://docs.px4.io/main/en/flight_modes_mc/land) 和 [MAVLink 着陆状态](https://mavlink.io/en/messages/common.html#MAV_LANDED_STATE)。本程序不写入飞控参数，不主动解锁实机，也不强制上锁。飞手保留模式开关和接管能力，核实 [Offboard 失联行为](https://docs.px4.io/main/en/flight_modes/offboard)。

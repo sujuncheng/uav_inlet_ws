@@ -4,7 +4,12 @@ set -eo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 usage() {
     echo "用法: bash start_sim.sh [--gui|--headless] [--view [raw|debug|both]] [--keep-open] [--visible UDLR]"
+    echo "手动模式另开终端调用: bash start_sim.sh --start"
 }
+if [[ "${1:-}" == --start ]]; then
+    [[ $# == 1 ]] || { usage; exit 2; }
+    exec bash scripts/trigger_sim.sh
+fi
 visible=UDLR
 gui=false
 view=none
@@ -31,8 +36,10 @@ fi
 mkdir -p logs
 exec 8>logs/build.lock
 flock -sn 8 || { echo '项目正在编译' >&2; exit 1; }
-exec 9>logs/sitl.lock
+exec 9<>logs/sitl.lock
 flock -n 9 || { echo '此目录的仿真仍在运行' >&2; exit 1; }
+# exec keeps this PID as the namespace owner. A second launch must never overwrite the active PID.
+printf '%s\n' "$$" >logs/sitl.lock
 run="$(mktemp -d "$PWD/logs/sitl_$(date +%Y%m%d_%H%M%S)_XXXX")"
 echo "[SITL] $run"
 exec unshare --user --map-root-user --net --pid --fork --mount-proc --kill-child \

@@ -8,9 +8,9 @@ flock -sn 8 || { echo "请在编译结束后再运行串口测试" >&2; exit 1; 
 # shellcheck disable=SC1091
 source devel/setup.bash
 # An optional, unprivileged test-only extract. Never used by the flight launchers.
-if [[ -z "${ROSSERIAL_PREFIX:-}" && -f "$PWD/tmp/test-deps/opt/ros/noetic/.catkin" ]] &&
+if [[ -z "${ROSSERIAL_PREFIX:-}" && -f "$HOME/.cache/uav_inlet_ws/test-deps/opt/ros/noetic/.catkin" ]] &&
    ! rospack find rosserial_python >/dev/null 2>&1; then
-    ROSSERIAL_PREFIX="$PWD/tmp/test-deps/opt/ros/noetic"
+    ROSSERIAL_PREFIX="$HOME/.cache/uav_inlet_ws/test-deps/opt/ros/noetic"
 fi
 if [[ -n "${ROSSERIAL_PREFIX:-}" ]]; then
     export CMAKE_PREFIX_PATH="$ROSSERIAL_PREFIX:$CMAKE_PREFIX_PATH"

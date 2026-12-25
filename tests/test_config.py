@@ -20,6 +20,18 @@ class TestConfig(unittest.TestCase):
             with self.assertRaises(ValueError):
                 read_yaml(path)
 
+    def test_sim_start_defaults_to_automatic_and_accepts_manual(self):
+        raw = read_yaml(SRC / "inlet_mission/config/mission.yaml")
+        raw.pop("sim_auto_start", None)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "case.yaml"
+            for override, expected in [({}, True), ({"sim_auto_start": True}, True),
+                                      ({"sim_auto_start": False}, False)]:
+                path.write_text(yaml.safe_dump(dict(raw, **override)))
+                settings = Settings.load(path)
+                self.assertIs(settings.sim_auto_start, expected)
+                self.assertFalse(settings.physical_verified)
+
     def test_broken_controls_rejected(self):
         data = read_yaml(SRC / "inlet_mission/config/mission.yaml")
         with tempfile.TemporaryDirectory() as folder:
@@ -33,6 +45,8 @@ class TestConfig(unittest.TestCase):
                     ("approach", "align_yaw", "yes"), ("approach", "outlet_xy_m", [0., "1"]),
                     ("approach", "max_height_m", 0.3), ("approach", "stable_frames", 1),
                     ("approach", "min_codes", 2), ("approach", "min_codess", 3),
+                    (None, "sim_auto_start", "false"), (None, "sim_auto_start", 0),
+                    (None, "sim_auto_start", None), (None, "sim_auto_star", False),
                     (None, "physical_verified", "true"), (None, "station", "fi/test")]:
                 with self.subTest(name=name, value=value):
                     case = copy.deepcopy(data)

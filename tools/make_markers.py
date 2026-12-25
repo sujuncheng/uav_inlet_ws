@@ -7,9 +7,10 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+TEST_DEPS = Path.home() / ".cache/uav_inlet_ws/test-deps"
 # Optional local dependencies for this printing tool only. Prefer the system packages.
-if find_spec("reportlab") is None and (ROOT / "tmp/test-deps/python/reportlab").is_dir():
-    sys.path.append(str(ROOT / "tmp/test-deps/python"))
+if find_spec("reportlab") is None and (TEST_DEPS / "python/reportlab").is_dir():
+    sys.path.append(str(TEST_DEPS / "python"))
 
 import cv2
 import numpy as np
@@ -32,7 +33,7 @@ WORDS = {"U": "上方", "D": "下方", "L": "左侧", "R": "右侧"}
 
 def font_path():
     wqy = "usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"
-    for path in (os.getenv("INLET_FONT"), Path("/") / wqy, ROOT / "tmp/test-deps" / wqy):
+    for path in (os.getenv("INLET_FONT"), Path("/") / wqy, TEST_DEPS / wqy):
         if path and Path(path).is_file():
             return str(path)
     return None

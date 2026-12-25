@@ -9,9 +9,7 @@ import numpy as np
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 sys.path[:0] = [str(SRC / pkg / "src") for pkg in ("inlet_vision", "inlet_mission")]
-from inlet_vision.board import Board  # noqa: E402
-from bench_camera import level_camera, read_camera, sim_camera  # noqa: E402
-from inlet_mission.settings import Settings  # noqa: E402
+from bench_camera import level_camera, load_target, read_camera, sim_camera, sim_target_pose  # noqa: E402
 
 
 def check(board, settings, intrinsics, mount, height, yaw, offset):
@@ -47,17 +45,21 @@ def main():
     group.add_argument("--sim", action="store_true")
     group.add_argument("--calibration", type=Path)
     ap.add_argument("--mount", nargs=7, type=float, metavar=("X", "Y", "Z", "QX", "QY", "QZ", "QW"))
-    ap.add_argument("--height", type=float, default=1.,
+    ap.add_argument("--height", type=float,
                     help="base_link height above board at the last waypoint, not map Z")
     ap.add_argument("--offset", type=float, default=0.15, help="last point horizontal uncertainty (m)")
-    ap.add_argument("--yaw", type=float, default=12., help="board U relative to initial heading in degrees")
-    ap.add_argument("--board", type=Path, default=SRC / "inlet_vision/config/board.yaml")
-    ap.add_argument("--config", type=Path, default=SRC / "inlet_mission/config/mission.yaml")
+    ap.add_argument("--yaw", type=float, help="board U relative to initial heading in degrees")
+    ap.add_argument("--board", type=Path)
+    ap.add_argument("--config", type=Path)
     args = ap.parse_args()
-    board = Board.load(args.board)
-    settings = Settings.load(args.config)
+    board, settings = load_target(args.sim, args.board, args.config)
     if settings.station != board.station:
         ap.error("任务与码板的 station 不一致")
+    center, yaw = sim_target_pose() if args.sim else ([0., 0., -1.], 12.)
+    if args.height is None:
+        args.height = -center[2]
+    if args.yaw is None:
+        args.yaw = yaw
     a = settings.approach
     if (not a.min_height_m <= args.height <= a.max_height_m or not 0 <= args.offset <= a.capture_radius_m
             or not math.isfinite(args.yaw)):

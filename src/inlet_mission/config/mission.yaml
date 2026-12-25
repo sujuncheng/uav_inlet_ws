@@ -1,5 +1,6 @@
 # 示例值仅用于仿真。完成相机、航线、平台、推杆和舵机无桨核验后再开启实机入口。
 physical_verified: false
+sim_auto_start: true          # 仅仿真。false 时保持锁桨，另开终端执行 bash start_sim.sh --start
 station: FI01
 approach:
   timeout_s: 40.0              # 从最后一个点稳定到请求降落的总期限

@@ -8,12 +8,14 @@ import sys
 import xml.etree.ElementTree as ET
 
 import cv2
+import yaml
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 BRINGUP, VISION = SRC / "inlet_bringup", SRC / "inlet_vision"
-sys.path.insert(0, str(VISION / "src"))
+sys.path[:0] = [str(VISION / "src"), str(SRC / "inlet_mission/src")]
+from inlet_mission.settings import Settings  # noqa: E402
 from inlet_vision.board import Board, DIRECTIONS  # noqa: E402
-from inlet_vision.config import read_yaml  # noqa: E402
+from inlet_vision.config import number, read_yaml  # noqa: E402
 from inlet_vision.decode import detect  # noqa: E402
 
 
@@ -80,17 +82,15 @@ def label_model(run, board, visible):
     folder = run / "models/inlet_labels"
     shutil.copytree(BRINGUP / "models/inlet_labels", folder)
     dest = folder / "materials/textures"
-    dest.mkdir(exist_ok=True)
     root = ET.Element("sdf", version="1.6")
     model = ET.SubElement(root, "model", name="inlet_labels")
     ET.SubElement(model, "static").text = "true"
     link = ET.SubElement(model, "link", name="plate")
     for key, center in board.centers.items():
-        source = VISION / "markers" / (key + ".png")
+        source = dest / (key + ".png")
         raster = cv2.imread(str(source), cv2.IMREAD_GRAYSCALE)
         if raster is None or [v for v, _ in detect(raster)] != [board.payload(key)]:
             raise ValueError("Texture and board.yaml disagree. Regenerate " + source.name)
-        shutil.copyfile(source, dest / source.name)
         if key not in visible:
             continue
         visual = ET.SubElement(link, "visual", name="qr_" + key)
@@ -106,20 +106,45 @@ def label_model(run, board, visible):
     write(root, folder / "model.sdf")
 
 
+def station_world(site):
+    """The platform frame is at the mouth. The cabinet spans from the ground to that frame."""
+    x, y, height = site["center_m"]
+    angle = math.radians(site["yaw_deg"])
+    lift = site["label_lift_m"]
+    if not all(map(math.isfinite, (x, y, angle))) or not 0.0005 <= lift <= 0.005:
+        raise ValueError("Invalid station pose or label clearance")
+    root = ET.parse(BRINGUP / "worlds/station.world").getroot()
+    platform = root.find("world/model[@name='inlet_platform']")
+    platform.find("pose").text = numbers([x, y, height, 0, 0, angle])
+    # Keep the collision box, rendered cabinet and printed surface together on height changes.
+    contact = platform.find("link/collision[@name='cabinet_contact']")
+    body = platform.find("link/visual[@name='base']")
+    lid = platform.find("link/visual[@name='landing_surface']")
+    lid_thickness = float(lid.findtext("geometry/box/size").split()[2])
+    number(height, "station height", lower=lid_thickness)
+    width, depth, _ = map(float, contact.findtext("geometry/box/size").split())
+    for part, inset in ((contact, 0.), (body, lid_thickness)):
+        part.find("geometry/box/size").text = numbers([width, depth, height - inset])
+        part.find("pose").text = numbers([0, 0, -(height + inset) / 2, 0, 0, 0])
+    labels = root.find("world/include[name='inlet_labels']/pose")
+    labels.text = numbers([x, y, height + lift, 0, 0, angle])
+    return root
+
+
 def prepare(run, models, vehicle, visible):
     cfg = read_yaml(BRINGUP / "config/simulation.yaml")
-    board = Board.load(VISION / "config/board.yaml")
+    board = Board.load(BRINGUP / "config/board.yaml")
     camera_model(run, models, vehicle, cfg["camera"])
     label_model(run, board, visible)
-    site = cfg["station"]
-    x, y, z = site["center_m"]
-    angle = math.radians(site["yaw_deg"])
-    if not 0.0035 <= z <= 0.008:
-        raise ValueError("Marking height must clear the plate on the flat Gazebo deck")
-    root = ET.parse(BRINGUP / "worlds/station.world").getroot()
-    root.find("world/include[name='inlet_labels']/pose").text = numbers([x, y, z, 0, 0, angle])
-    root.find("world/model[@name='inlet_platform']/pose").text = numbers([x, y, 0, 0, 0, angle])
-    write(root, run / "station.world")
+    write(station_world(cfg["station"]), run / "station.world")
+
+    # Share all guidance and release settings. Only the simulated station ID differs.
+    mission = read_yaml(SRC / "inlet_mission/config/mission.yaml")
+    mission.update(station=board.station, physical_verified=False)
+    path = run / "mission.yaml"
+    path.write_text(yaml.safe_dump(mission, sort_keys=False), encoding="utf8")
+    # Read the exact run snapshot and reject invalid flags before launching the controller.
+    return Settings.load(path).sim_auto_start
 
 
 if __name__ == "__main__":
@@ -129,4 +154,5 @@ if __name__ == "__main__":
     parser.add_argument("vehicle")
     parser.add_argument("visible")
     args = parser.parse_args()
-    prepare(args.directory, args.models, args.vehicle, args.visible)
+    auto = prepare(args.directory, args.models, args.vehicle, args.visible)
+    print("true" if auto else "false")

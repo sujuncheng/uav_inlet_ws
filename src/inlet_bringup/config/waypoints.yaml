@@ -1,0 +1,9 @@
+# 仅供仿真。先爬升，再沿 +X 前进 2 m，沿 +Y 左移 2 m。末点距 0.40 m 台面标称 0.70 m。
+frame_id: map
+startup_timeout: 90.0
+waypoint_timeout: 45.0
+landing_timeout: 60.0
+waypoints:
+  - [0.0, 0.0, 1.1]
+  - [2.0, 0.0, 1.1]
+  - [2.0, 2.0, 1.1]

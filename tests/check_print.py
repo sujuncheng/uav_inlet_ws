@@ -19,7 +19,7 @@ from inlet_vision.decode import detect  # noqa: E402
 
 def validate(folder, board, dpi=150):
     pdf = ROOT / "output/pdf/inlet_markers_A4.pdf"
-    exe = which("pdftoppm") or str(ROOT / "tmp/test-deps/usr/bin/pdftoppm")
+    exe = which("pdftoppm") or str(Path.home() / ".cache/uav_inlet_ws/test-deps/usr/bin/pdftoppm")
     if not Path(exe).is_file():
         raise SystemExit("请安装 poppler-utils，或参阅 docs/validation.md")
     subprocess.run([exe, "-gray", "-r", str(dpi), str(pdf), str(folder / "page")], check=True)
