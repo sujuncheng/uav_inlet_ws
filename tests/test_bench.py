@@ -14,6 +14,7 @@ from inlet_vision.synthetic import DOWN, K, SIZE, Station
 
 ROOT = Path(__file__).resolve().parents[1]
 VISION = ROOT / "src/inlet_vision"
+MOUNT = [.09, 0., -.11, 0., .70710678, 0., .70710678]
 
 
 class BenchTest(unittest.TestCase):
@@ -30,12 +31,11 @@ class BenchTest(unittest.TestCase):
             "distortion_coefficients": {"data": [0.] * 5},
             "rectification_matrix": {"data": np.eye(3).flatten().tolist()},
             "projection_matrix": {"data": np.column_stack((K, np.zeros(3))).flatten().tolist()}}
-        # The fixture uses the packaged FI01 markers even on a configured FI675 airframe.
+        # Exercise the packaged FI675 print geometry independently of local overrides.
         self.args = ["--board", str(VISION / "config/board.yaml"),
                      "--config", str(ROOT / "src/inlet_mission/config/mission.yaml"),
-                     "--calibration", str(self.yaml), "--mount",
-                     "0.025", "-0.012", "-0.05", "0", "0.70710678", "0", "0.70710678"]
-        self.camera = Camera(SIZE, K, [0]*5, "plumb_bob", [0.025, -0.012, -0.05], DOWN)
+                     "--calibration", str(self.yaml), "--mount", *map(str, MOUNT)]
+        self.camera = Camera(SIZE, K, [0]*5, "plumb_bob", MOUNT[:3], DOWN)
         self.station = Station(Board.load(VISION / "config/board.yaml"), VISION / "markers")
 
     def tool(self, name, *extra):
@@ -51,9 +51,9 @@ class BenchTest(unittest.TestCase):
         before = self.photo.read_bytes()
         check = self.tool("check_photo.py", "--photo", self.photo, "--output", self.overlay)
         self.assertEqual(check.returncode, 0, check.stdout)
-        self.assertIn("FI01  有效码 UDLR", check.stdout)
+        self.assertIn("FI675  有效码 UDLR", check.stdout)
         self.assertRegex(check.stdout, r"前 \+(89|90|91)\.\d mm  左 -(39|40|41)\.\d mm")
-        self.assertEqual(cv2.imread(str(self.overlay)).shape, (720, 1280, 3))
+        self.assertEqual(cv2.imread(str(self.overlay)).shape, (*SIZE[::-1], 3))
         self.assertEqual(self.photo.read_bytes(), before)
 
     def test_incomplete_photo_and_mismatched_calibration(self):
@@ -68,8 +68,14 @@ class BenchTest(unittest.TestCase):
         self.assertNotEqual(check.returncode, 0)
         self.assertIn("分辨率", check.stdout)
         self.config["image_width"] = SIZE[0]
-        self.config["camera_matrix"]["data"][4] = 1400
-        self.assertNotEqual(self.tool("check_view.py").returncode, 0)
+        # A 50 mm symbol at 0.89 m projects to only 30 px at this focal length.
+        for key in ("camera_matrix", "projection_matrix"):
+            data = self.config[key]["data"]
+            data[0] = data[4 if key == "camera_matrix" else 5] = 540.
+        check = self.tool("check_view.py")
+        self.assertNotEqual(check.returncode, 0)
+        self.assertIn("码边过小", check.stdout)
+        self.config["camera_matrix"]["data"] = K.flatten().tolist()
         del self.config["projection_matrix"]
         self.assertNotEqual(self.tool("check_view.py").returncode, 0)
 
@@ -77,10 +83,9 @@ class BenchTest(unittest.TestCase):
         vehicle = self.yaml.parent / "test vehicle"
         camera = vehicle / "camera"
         camera.mkdir(parents=True)
-        (camera / "camera.yaml").write_text("width: 1280\nheight: 720\n")
+        (camera / "camera.yaml").write_text(yaml.safe_dump({"width": SIZE[0], "height": SIZE[1]}))
         (camera / "intrinsics.yaml").write_text(yaml.safe_dump(self.config))
-        (camera / "extrinsics.yaml").write_text(yaml.safe_dump({"mount_xyz_q": [
-            .025, -.012, -.05, 0, .70710678, 0, .70710678]}))
+        (camera / "extrinsics.yaml").write_text(yaml.safe_dump({"mount_xyz_q": MOUNT}))
         image = self.station.render(self.camera, np.array([.09, -.04, -1.0]), .19)
         self.assertTrue(cv2.imwrite(str(self.photo), image))
         board = ["--board", str(VISION / "config/board.yaml")]

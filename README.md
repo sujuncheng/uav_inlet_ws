@@ -1,6 +1,6 @@
-# 进料口四码定位、降落与锁桨后投放
+# FI675 进料口四码定位、降落与锁桨后投放
 
-本工作空间叠加在 `uav_base_ws` 上。仿真默认起飞后向前 2 m、再向左 2 m。第 3 个航点到达并稳定后，用多帧四码锁定固定进料口。识别节点随后退出，任务依据地图位姿对准位置和航向，低速下降，再交给 PX4 着陆。控制器确认本轮降落、飞控报告在地面且已上锁后才开始等待校位推杆。**默认最少等待 5 秒，随后只发送一次投放命令。**
+本工作空间叠加在 `uav_base_ws` 上。实机和仿真都使用 **FI675**，两者的[码贴尺寸和航点](#布置四个码)分别配置。仿真默认起飞后向前 2 m、再向左 2 m。第 3 个航点到达并稳定后，用多帧四码锁定固定进料口。识别节点随后退出，任务依据地图位姿对准位置和航向，低速下降，再交给 PX4 着陆。控制器确认本轮降落、飞控报告在地面且已上锁后才开始等待校位推杆。**默认最少等待 5 秒，随后只发送一次投放命令。**
 
 ## 初始化本地参数
 
@@ -17,12 +17,12 @@ bash init_local_config.sh --show
 | `config/local/` 下的文件 | 缺少时使用的 ROS 包模板 | 用途 |
 |---|---|---|
 | `mission.yaml` | [inlet_mission](src/inlet_mission/config/mission.yaml) | 视觉、投放开关 `release_enabled`、投放参数与仿真自动启动开关 |
-| `board.yaml` | [inlet_vision](src/inlet_vision/config/board.yaml) | 实机码板，原始示例为 FI01 |
-| `waypoints.yaml` | [inlet_mission](src/inlet_mission/config/waypoints.yaml) | 实机航线，原始示例为五点 |
+| `board.yaml` | [inlet_vision](src/inlet_vision/config/board.yaml) | FI675 实机码板，码体 50 mm，对侧码心距 170 mm |
+| `waypoints.yaml` | [inlet_mission](src/inlet_mission/config/waypoints.yaml) | 实机三点示例，前进 1.5 m，再左移 2 m |
 | `sensors.yaml` | [inlet_bringup](src/inlet_bringup/config/sensors.yaml) | 底座机体档案路径 `vehicle` 和舵机串口 |
 | `simulation.yaml` | [inlet_bringup](src/inlet_bringup/config/simulation.yaml) | 仿真机库和下视相机 |
-| `sim/board.yaml` | [inlet_bringup](src/inlet_bringup/config/board.yaml) | 仿真 FI675 小码 |
-| `sim/waypoints.yaml` | [inlet_bringup](src/inlet_bringup/config/waypoints.yaml) | 仿真三点航线 |
+| `sim/board.yaml` | [inlet_bringup](src/inlet_bringup/config/board.yaml) | FI675 仿真码板，码体 52.5 mm，对侧码心距 165 mm |
+| `sim/waypoints.yaml` | [inlet_bringup](src/inlet_bringup/config/waypoints.yaml) | 仿真三点航线，前进 2 m，再左移 2 m |
 
 **优先级为显式路径 → 本地同名文件 → 对应包内模板。** 按文件选择，不混合字段。要恢复某个默认值，可先把对应本地文件改名留存。显式路径错误、本地文件损坏或缺少必填参数时会报错。修改 YAML 后重启相应程序即可。每轮仿真启动时将四份有效配置保存到 `logs/sitl_*/`，任务、场景和验收使用同一份快照。
 
@@ -32,7 +32,7 @@ bash init_local_config.sh --show
 
 **只做航点、对准和降落**时，在 `config/local/mission.yaml` 顶层设 `release_enabled: false`，并在 `config/local/sensors.yaml` 设 `servo: false`。任务确认已降落上锁后直接完成，全程不发布舵机命令。仅关闭 `servo` 只影响串口桥启动。任务模板及未指定 `release_enabled` 的旧文件保留完整投放流程。
 
-实机先看[部署与验收](docs/deployment.md#选择是否投放)。`bash start_sensors.sh --check` 离线检查传感器配置，`bash start_sensors.sh --no-servo` 启动相机和已标定的四码定位，`--servo` 显式启动舵机桥。`bash start_mission.sh --physical` 读取本地航线与任务配置，**两种模式满足条件后都会真实飞行**。FI675 实物需配套更新实机 `board.yaml` 和 `mission.yaml` 的站号，核对实机航线。初始化不启用 `physical_verified`，也不改动底座的机体档案。
+实机先看[部署与验收](docs/deployment.md#选择是否投放)。`bash start_sensors.sh --check` 离线检查传感器配置，`bash start_sensors.sh --no-servo` 启动相机和已标定的四码定位，`--servo` 显式启动舵机桥。`bash start_mission.sh --physical` 读取本地航线与任务配置，**两种模式满足条件后都会真实飞行**。升级已有工作区时，核对本地 `board.yaml` 和 `mission.yaml` 的 `station` 均为 `FI675`，并按实测码距与现场航线检查本地配置。初始化不启用 `physical_verified`，也不改动底座的机体档案。
 
 ## 源码与资料
 
@@ -41,7 +41,7 @@ bash init_local_config.sh --show
 | 仿真航线 | [三个 map 航点](src/inlet_bringup/config/waypoints.yaml) |
 | 仿真机库与下视相机 | [位置、高度、朝向和相机](src/inlet_bringup/config/simulation.yaml) · [机柜、导槽和推杆](src/inlet_bringup/worlds/station.world) |
 | FI675 仿真码板 | [码板尺寸](src/inlet_bringup/config/board.yaml) · [四张 PNG](src/inlet_bringup/models/inlet_labels/materials/textures) |
-| FI01 实机示例打印与贴码 | [A4 安装图和四张码贴](output/pdf/inlet_markers_A4.pdf) · [单张 SVG / PNG](src/inlet_vision/markers) |
+| FI675 实机打印与贴码 | [A4 安装图和四张码贴](output/pdf/inlet_markers_A4.pdf) · [单张 SVG / PNG](src/inlet_vision/markers) |
 | 实机示例航点与超时 | [waypoints.yaml](src/inlet_mission/config/waypoints.yaml) |
 | 实机示例站号与码板尺寸 | [board.yaml](src/inlet_vision/config/board.yaml) |
 | 修改推杆等待、投放角度、投放口偏移、视觉速度与容差 | [mission.yaml](src/inlet_mission/config/mission.yaml) |
@@ -116,7 +116,7 @@ bash start_sim.sh --start
 
 仿真采用 PX4 的 `iris_downward_depth_camera` 和 Gazebo Classic OpenNI 插件。下视 RGB 为 1600 × 1200、焦距约 1000 px，帧率由 `camera.fps` 设置。FI675 的黑白码体边长 52.5 mm，含白边 72.5 mm，码心沿十字各距孔心 82.5 mm。贴图高出台面 1 mm 以避开孔口和导槽图形，不影响碰撞高度。
 
-[场景生成器](scripts/scene.py)每次从仿真包复制独立纹理、生成 world 和相机模型，并按[本地配置规则](#初始化本地参数)读取 `mission.yaml`。仿真只在本轮副本里匹配仿真码板站号并设置 `physical_verified: false`。视觉对准、降落、锁桨等待和投放参数与实机共用。直接从工作空间根目录运行，无需试贴副本或额外的贴图路径。
+[场景生成器](scripts/scene.py)每次从仿真包复制独立纹理、生成 world 和相机模型，并按[本地配置规则](#初始化本地参数)读取 `mission.yaml`。仿真在本轮副本中使用仿真码板的站号，并设置 `physical_verified: false`。视觉对准、降落、锁桨等待和投放参数与实机共用。直接从工作空间根目录运行，无需试贴副本或额外的贴图路径。
 
 | Gazebo 场景 | 下视 RGB | 识别叠加图 |
 |---|---|---|
@@ -132,25 +132,31 @@ bash start_sim.sh --start
 
 ## 布置四个码
 
-下列尺寸和打印件对应保留的 **FI01 实机示例**。675 mm 机库仿真用上文的 **FI675** 小码，不能混用两个站号和尺寸。仿真与实机入口共用任务算法，各自加载对应的码板和航点。
+四张码的内容统一为 `FI675-U`、`FI675-D`、`FI675-L`、`FI675-R`。相同的二维码图案可以按不同尺寸印刷或渲染。定位时必须使用对应的物理尺寸。
 
-平台必须近似水平，四张码共面，中心分别位于进料口上、下、左、右。俯视平台时将期望机头方向定为 U。四张码的上边都指向 U，不要分别旋转朝向进料口。
+| 用途 | 黑白码体边长 | 含白边边长 | 孔心至码心 | 对侧码心距 | 末点示例 (X, Y, Z)，单位 m |
+|---|---:|---:|---:|---:|---|
+| [实机打印件](output/pdf/inlet_markers_A4.pdf) | 50 mm | 约 69.05 mm | 85 mm | 170 mm | (1.5, 2, 1.0) |
+| [Gazebo 贴图](src/inlet_bringup/config/board.yaml) | 52.5 mm | 72.5 mm | 82.5 mm | 165 mm | (2, 2, 1.1) |
+
+**实机俯视贴法**见下图。检修门在下方 D 侧，期望机头朝 U，背向检修门。四张码共面，各自的上边都朝 U。
 
 ```text
-                    FI01-U
-                       │
-                     200 mm
-                       │
-    FI01-L ── 200 mm ── 口 ── 200 mm ── FI01-R
-                       │
-                     200 mm
-                       │
-                    FI01-D
+                     FI675-U
+                        │
+                      85 mm
+                        │
+    FI675-L ── 85 mm ── 口 ── 85 mm ── FI675-R
+                        │
+                      85 mm
+                        │
+                     FI675-D
+                     检修门侧
 ```
 
-- 第 1 页为示意，打印第 2–5 页时用 A4 原尺寸 100%，关闭自动缩放。先量 50 mm 校核线。按裁切线保留完整白边。
-- 单码为 QR Version 1-H，21 × 21 模块。黑白码体 126 mm，每侧白边 24 mm，裁后 174 mm。对侧码心间距 400 mm。默认整体占地 574 × 574 mm，中间沿两轴的净宽 226 mm。另留机械余量。
-- 实物尺寸改变后同步调整 `board.yaml`。更换站号还要同步修改 `mission.yaml` 里的 `station` 并重新制码。现场不要同时摆放两套同站号标记。原图的像素尺寸不代表打印尺寸。
+- 第 1 页为安装示意。第 2–5 页用 A4 原尺寸 100% 打印，关闭自动缩放。量取页脚的 50 mm 校核线，沿裁切线保留完整白边。
+- 单码为 QR Version 1-H，21 × 21 模块。每边留 4 个模块白边，约 9.52 mm。实机整板包络约 239.05 × 239.05 mm，两轴中间净宽约 100.95 mm。核对开口和推杆行程。
+- 实物尺寸改变时，按实测值更新 `config/local/board.yaml`。码体边长不含白边，两个半间距分别是上下、左右码心距的一半。仿真单独读取 `config/local/sim/board.yaml`。
 
 ## 运行顺序和保护
 

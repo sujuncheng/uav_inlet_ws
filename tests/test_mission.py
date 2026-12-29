@@ -53,7 +53,7 @@ class Rig:
             m.controller("arrived", arrived, now)
         if camera:
             fix = Fix(ros, self.center, 0., self.mask, self.framing_xy) if self.mask else None
-            m.observation("FI01", True, fix, ros, ros, now)
+            m.observation(m.cfg.station, True, fix, ros, ros, now)
         cmd = m.tick(now, round(ros*1e9), links, self.servo if servo is None else servo)
         if cmd:
             self.cmds.append(cmd.kind)
@@ -201,12 +201,12 @@ class TestMission(unittest.TestCase):
     def test_wait_reports_vision_and_mode_without_requiring_qr_at_takeoff(self):
         r = Rig(replace(CFG, release_enabled=False), servo=False)
         r.ctrl, r.armed = "WAIT_OFFBOARD", False
-        r.m.observation("FI02", True, None, 110., 110., 10.)
+        r.m.observation("OTHER", True, None, 110., 110., 10.)
         r.step(camera=False)
         self.assertIn("站号", str(r.m.wait_reasons))
         self.assertIn("未解锁", str(r.m.wait_reasons))
         self.assertIn("OFFBOARD", str(r.m.wait_reasons))
-        r.m.observation("FI01", False, None, 110.1, 110.1, 10.1, reason="no synchronized map pose")
+        r.m.observation(r.m.cfg.station, False, None, 110.1, 110.1, 10.1, reason="no synchronized map pose")
         r.step(camera=False)
         self.assertIn("no synchronized map pose", str(r.m.wait_reasons))
         r.ctrl, r.armed, r.mask = "HOVER", True, 0
@@ -583,7 +583,7 @@ class TestMission(unittest.TestCase):
         r.center = (.29, .03, -.12)
         for _ in range(40):
             stamp = r.t + 100.05
-            r.m.observation("FI02", False, None, stamp, stamp, r.t+.05)
+            r.m.observation("OTHER", False, None, stamp, stamp, r.t+.05)
             r.step()
         self.assertIs(r.m.guide.lock, lock)
         self.assertEqual(r.m.stamps["image"], last_image)
@@ -608,7 +608,7 @@ class TestMission(unittest.TestCase):
                 sample = r.t + 100.05
                 for _ in range(32):
                     if reason in ("wrong_id", "same_frame"):
-                        key = "FI02" if reason == "wrong_id" else "FI01"
+                        key = "OTHER" if reason == "wrong_id" else r.m.cfg.station
                         stamp = sample if reason == "same_frame" else r.t + 100.05
                         r.m.observation(key, True, Fix(stamp, r.center, 0., 15), stamp, r.t+100.05, r.t+0.05)
                     r.step(camera=reason not in ("no_frame", "same_frame", "wrong_id"))

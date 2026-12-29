@@ -1,10 +1,11 @@
-# 俯视平台。板坐标 +X 指上 U，+Y 指左 L，+Z 朝天。数值单位 m。
+# FI675 实机实测布局。俯视检修门在下，U 指向检修门对边，L 指向左侧。
+# 黑白码体 50 mm，上下、左右对侧码心相距 170 mm。半间距和边长的单位均为 m。
 # 码体为 21 × 21 个模块，外围各留 4 个模块白边，实物总边长 = 码体边长 × 29/21。
 # 修改后重新生成印刷件。四张码的文字方向相同，中心按十字对称贴放。
-station: FI01
-symbol_size_m: 0.126
-radius_ud_m: 0.200
-radius_lr_m: 0.200
+station: FI675
+symbol_size_m: 0.050
+radius_ud_m: 0.085
+radius_lr_m: 0.085
 min_codes: 3
 min_side_px: 44
 max_rms_px: 3.0

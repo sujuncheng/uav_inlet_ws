@@ -26,6 +26,12 @@ class VisionTest(unittest.TestCase):
         cls.board = Board.load(VISION / "config/board.yaml")
         cls.station = Station(cls.board, VISION / "markers")
 
+    def test_fi675_print_and_gazebo_share_the_same_modules(self):
+        textures = VISION.parent / "inlet_bringup/models/inlet_labels/materials/textures"
+        for key, image in self.station.codes.items():
+            tile = cv2.imread(str(textures / (key + ".png")), cv2.IMREAD_GRAYSCALE)
+            np.testing.assert_array_equal(image, tile, err_msg=key)
+
     def test_zbar_from_printed_pixels(self):
         center = np.array([0.063, -0.046, 0.12])
         for yaw, attitude, height, visible in [
@@ -75,7 +81,7 @@ class VisionTest(unittest.TestCase):
         image = self.station.render(c, np.zeros(3), 0.0)
         pairs = sorted(detect(image), key=lambda pair: pair[0])
         self.assertEqual(len(pairs), 4)
-        for bad in [pairs[0:2], pairs + pairs[:1], [], [(p.replace("FI01", "FI02"), v) for p, v in pairs],
+        for bad in [pairs[0:2], pairs + pairs[:1], [], [(p.replace(self.board.station, "OTHER"), v) for p, v in pairs],
                     [(pairs[0][0], pairs[1][1]), (pairs[1][0], pairs[0][1])] + pairs[2:],
                     [(pairs[0][0], pairs[0][1] + 18)] + pairs[1:],
                     [(pairs[0][0], pairs[0][1] * np.nan)] + pairs[1:]]:

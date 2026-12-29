@@ -10,7 +10,14 @@ bash init_local_config.sh --show     # 查看实际路径，不修改文件
 
 参见[本地配置清单](../README.md#初始化本地参数)。每份文件独立按显式路径、本地副本、对应包内模板的顺序查找。无效文件会报错，未填写的相机参数不会自动套用仿真值。本地目录不会随 Git 传输。新机器上先恢复该机已验证的文件，再用初始化脚本补缺。底座的 `config/vehicles/` 仍由 `uav_base_ws` 管理。
 
-**实物使用 FI675 时**，先核对 `config/local/sim/board.yaml` 与实际码贴的尺寸和站号。确认相符后可把它的内容用于实机 `config/local/board.yaml`，并编辑 `config/local/mission.yaml` 使 `station: FI675`。实机航点单独放在 `config/local/waypoints.yaml`。包内的实机默认模板仍为 FI01 和五点示例，`config/local/FI675/` 下的历史试贴资料不会自动启用。初始化后这些文件已经存在，旧手册中的 `cp -n` 会跳过它们，需检查实际文件内容。
+**实机和仿真均使用 FI675。** 实机码板与航线由 `config/local/board.yaml`、`config/local/waypoints.yaml` 管理，Gazebo 对应文件位于 `config/local/sim/`。两者共用 `config/local/mission.yaml`。旧工作区升级时，检查任务和两份码板的 `station` 都为 `FI675`，再核对下表。初始化脚本只补缺，不覆盖现场配置。
+
+| 使用场景 | `symbol_size_m` | `radius_ud_m` 和 `radius_lr_m` | 示例末点 (X, Y, Z)，单位 m |
+|---|---:|---:|---|
+| 实机印刷与定位 | 0.050 | 0.085 | (1.5, 2, 1.0) |
+| Gazebo 渲染与定位 | 0.0525 | 0.0825 | (2, 2, 1.1) |
+
+实机码板按 50 mm 码体、170 mm 对侧中心距设置。仿真纹理使用同一组编码，几何尺寸由仿真配置单独决定。不要把仿真配置直接覆盖到实机目录。
 
 ## 指定底座相机档案
 
@@ -46,14 +53,14 @@ bash start_sensors.sh --check --vehicle config/vehicles/uav_360 --no-servo
 
 ## 现场待测参数
 
-机库外形和推杆位置已有 STEP 图纸。下表是保留的 FI01 实机模板，机载相机和机构仍需实测。实测前保持 `physical_verified: false`。当前 FI675 仿真采用独立的小码、镜头和航线，见[仿真航线与高台](../README.md#仿真航线与高台)。
+下表按 FI675 机库和实机码贴填写。请复核本机安装数据和机构行程，完成核验前保持 `physical_verified: false`。仿真的镜头和航线见[仿真航线与高台](../README.md#仿真航线与高台)。
 
 | 要测什么 | 当前示例 | 填写位置与核验方法 |
 |---|---|---|
-| 进料口外径或长宽、四周有效贴码区域、推杆扫过区域 | 两轴可用净宽 226 mm，整板包络 574 × 574 mm | `board.yaml` 中码体边长和 U/D、L/R 各自的半间距。先检查白边、开口和行程互不干涉 |
-| 原始图像分辨率、内参与畸变、光心位置和方向 | 960 × 720，光心在机体原点前方 108 mm、下方 10 mm | 底座机体的 `camera/` 目录，实拍核对方向 |
+| 进料口外径或长宽、四周有效贴码区域、推杆扫过区域 | 两轴白边之间净宽约 100.95 mm，整板包络约 239.05 × 239.05 mm | `board.yaml` 中码体边长和 U/D、L/R 各自的半间距。先检查白边、开口和行程互不干涉 |
+| 原始图像分辨率、内参与畸变、光心位置和方向 | 1920 × 1080，光心在机体原点前方 90 mm、下方 110 mm | 底座机体的 `camera/` 目录，实拍核对方向 |
 | 机体原点到舵机出口的水平偏移、期望进场航向 | 前 0、左 0，机头朝 U | `approach.outlet_xy_m` 和 `yaw_offset_deg`。出口偏移填写米，航向偏移填写度 |
-| 末点高度、可用视场、接触后机体原点到码平面的高度 | 末点高约 1 m，交接高 0.62 m，落地后高度上限 0.35 m | `waypoints.yaml`、`approach.handoff_height_m` 和 `release.landed_max_height_m`。实测落地高度需计入起落架和码板高差 |
+| 末点高度、可用视场、接触后机体原点到码平面的高度 | 示例末点地图 Z 为 1 m，交接时距码面 0.62 m，落地后高度上限 0.35 m | `waypoints.yaml`、`approach.handoff_height_m` 和 `release.landed_max_height_m`。实测落地高度需计入起落架和码板高差 |
 | 推杆能可靠收拢的最小半径、从飞控上锁到推杆完全停稳的最长时间 | 0.15 m，至少 5 s | `release.capture_radius_m` 和 `post_disarm_delay_s`。从不同初始位置多次计时，减小可接受半径、给最慢时间留余量 |
 | 固件通道数、供电、串口、初始和投放角度 | 3 路，投放示例为 `[145, 90, 90]` | `release.angles_deg` 须按固件提供全部 3 或 6 路。拆桨、卸载后逐路核验机械限位和动作方向 |
 
@@ -117,7 +124,7 @@ rosrun rqt_image_view rqt_image_view /usb_cam/image_raw
 
 ## 码板与相机
 
-[安装图和印刷件](../output/pdf/inlet_markers_A4.pdf) 对应 [board.yaml](../src/inlet_vision/config/board.yaml)。四张码使用相同的短站号和方向后缀，FI01-U、FI01-D、FI01-L、FI01-R。板坐标的 +X 指 U，+Y 指 L，+Z 向上。U/D、L/R 的半间距分别由 `radius_ud_m`、`radius_lr_m` 给出。量取码体中心到进料口中心的距离。码体边长 `symbol_size_m` 不含四周静区。每边保留 4 个模块空白，见 [DENSO WAVE 静区要求](https://www.qrcode.com/en/howto/code.html)。
+[安装图和印刷件](../output/pdf/inlet_markers_A4.pdf) 对应 [board.yaml](../src/inlet_vision/config/board.yaml)。四张码分别为 `FI675-U`、`FI675-D`、`FI675-L`、`FI675-R`。俯视时检修门在 D 侧，机头朝 U。板坐标的 +X 指 U，+Y 指 L，+Z 向上。U/D、L/R 的半间距分别由 `radius_ud_m`、`radius_lr_m` 给出。量取码体中心到进料口中心的距离。码体边长 `symbol_size_m` 不含四周静区。每边保留 4 个模块空白，见 [DENSO WAVE 静区要求](https://www.qrcode.com/en/howto/code.html)。
 
 修改板面参数后，在仓库根目录重新制码并验证印刷件。制码和印刷检查的依赖只需装在开发机。生成器默认查找文泉驿正黑，也可指定 `--font /路径/字体.ttf`。PDF 页按裁后边长不超过 180 mm 设计，更大的方贴请按 SVG 标注尺寸排版到大纸。
 
@@ -127,9 +134,9 @@ python3 tools/make_markers.py
 python3 tests/check_print.py
 ```
 
-制码和印刷检查默认使用 `config/local/board.yaml`，缺少时使用包内 FI01 示例。若站号有变更，同时更新 `config/local/mission.yaml`。本机码板配置不会随 Git 提交。使用自定义码板时，可用 `--markers` 和 `--pdf` 把生成物写到单独目录，保留仓库原有印刷件。
+制码和印刷检查默认使用 `config/local/board.yaml`，缺少时使用包内 FI675 实机模板。打印时按 A4 原尺寸输出，测量页脚 50 mm 标尺。本机码板配置不会随 Git 提交。使用自定义码板时，可用 `--markers` 和 `--pdf` 把生成物写到单独目录，保留仓库原有印刷件。
 
-Gazebo 仿真单独使用 [FI675 码板](../src/inlet_bringup/config/board.yaml)、[近孔纹理](../src/inlet_bringup/models/inlet_labels/materials/textures) 和[三点航线](../src/inlet_bringup/config/waypoints.yaml)。`check_view.py --sim` 和 `check_photo.py --sim` 会读取这些仿真参数。实物使用 FI675 时，需要为实拍检查与传感器启动指定对应的码板，并在现场任务配置里匹配站号。先复核相机、机库标高与推杆有效范围。
+Gazebo 仿真单独使用 [FI675 码板](../src/inlet_bringup/config/board.yaml)、[近孔纹理](../src/inlet_bringup/models/inlet_labels/materials/textures) 和[三点航线](../src/inlet_bringup/config/waypoints.yaml)。`check_view.py --sim` 和 `check_photo.py --sim` 会读取这些仿真参数。实拍检查与传感器启动默认读取实机码板。`vision_bench.py` 仍兼容 `--fi675`，与省略该参数时一样，读取实机尺寸。
 
 **实测安装。** 相机固定朝下，二维码在同一水平面。相机标定分辨率、对焦和采集模式应与运行时一致。用底座 `uav_cam` 支持的 ROS 相机 YAML 文件，包含宽高、K、D、R、P。此节点处理原始、未预先去畸变的图像，支持 `plumb_bob` 和 `rational_polynomial`。鱼眼等其他模型需要先提供对应的正确整流与标定链路。
 
@@ -238,7 +245,7 @@ cd ~/uav_inlet_ws
 bash init_local_config.sh --show
 ```
 
-1. 在 `config/local/waypoints.yaml` 填写场地航点，最后一个点落在码板上方。实机模板的五点会执行一米见方的水平航线，必须先审核。若使用 `takeoff`，相对量由底座的 `relative_*` 配置决定。视觉速度始终为 map 坐标。
+1. 在 `config/local/waypoints.yaml` 填写场地航点，最后一个点落在码板上方。实机模板先爬升，再向前 1.5 m、向左 2 m。按实际地图原点、平台高度和可飞范围核对三点坐标。若使用 `takeoff`，相对量由底座的 `relative_*` 配置决定。视觉速度始终为 map 坐标。
 2. 在 `config/local/mission.yaml` 填写投放口偏移、相机允许的高度范围、航向、控制速度、容差及站号。用推杆收拢能力扣除余量后设置 `release.capture_radius_m`。按实际起落架和进料口平面高差设置 `landed_max_height_m`。实测最慢校位时间并留余量，设置 `post_disarm_delay_s`。当前没有推杆反馈，卡滞不能靠计时发现。
 3. 启用投放时，使用底座 `uav_servo/firmware` 下匹配 3 路或 6 路的固件。先拆桨、断开负载，核对固件上电 90° 姿态、机械限位、供电、串口和通道顺序。可用底座 `servo_test_3ch.py` 或 `servo_test_6ch.py` 单独台架检查，退出测试工具后才能运行任务。将所有通道的实际投放角写入 `angles_deg`，未动作通道也必须明确指定。
 4. 确认飞控降落和自动上锁配置，检查 `/mavros/extended_state` 确实报告着陆状态。参阅 [PX4 多旋翼降落模式](https://docs.px4.io/main/en/flight_modes_mc/land) 和 [MAVLink 着陆状态](https://mavlink.io/en/messages/common.html#MAV_LANDED_STATE)。本程序不写入飞控参数，不主动解锁实机，也不强制上锁。飞手保留模式开关和接管能力，核实 [Offboard 失联行为](https://docs.px4.io/main/en/flight_modes/offboard)。

@@ -150,7 +150,7 @@ def prepare(run, models, vehicle, visible, *, edge=False):
     label_model(run, board, visible)
     write(station_world(cfg["station"]), run / "station.world")
 
-    # Share all guidance and release settings. Only the simulated station ID differs.
+    # Use the simulated board for this run without enabling the physical entry point.
     path = run / "mission.yaml"
     mission = read_yaml(path)
     mission.update(station=board.station, physical_verified=False)

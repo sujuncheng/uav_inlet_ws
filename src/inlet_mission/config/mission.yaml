@@ -2,7 +2,7 @@
 physical_verified: false
 release_enabled: true         # false 时仍飞航线并视觉降落，上锁后结束，不连接或控制舵机
 sim_auto_start: true          # 仅仿真。false 时保持锁桨，另开终端执行 bash start_sim.sh --start
-station: FI01
+station: FI675
 approach:
   timeout_s: 40.0              # 从末点稳定到四码锁定的最长期限
   lost_timeout_s: 3.0          # 仅锁定前，等待有效二维码的上限

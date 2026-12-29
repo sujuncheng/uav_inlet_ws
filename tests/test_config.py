@@ -100,9 +100,22 @@ class TestConfig(unittest.TestCase):
         settings = Settings.load(SRC / "inlet_mission/config/mission.yaml")
         self.assertFalse(settings.physical_verified)
         self.assertEqual(settings.station, board.station)
-        self.assertAlmostEqual(board.paper_m, 0.174)
+        self.assertEqual(board.station, "FI675")
+        self.assertEqual((board.symbol_size_m, board.radius_ud_m, board.radius_lr_m), (.050, .085, .085))
+        self.assertAlmostEqual(board.paper_m, .050 * 29 / 21)
         for name, val in [("symbol_size_m", -1), ("radius_lr_m", 0.02),
                           ("station", "ABCD-22"), ("min_codes", 1),
                           ("max_camera_height_m", 0.01), ("max_rms_px", 9)]:
             with self.assertRaises(ValueError, msg=name):
                 Board(**dict(data, **{name: val}))
+
+    def test_fi675_profiles_share_payloads_but_have_independent_layouts(self):
+        field = Board.load(SRC / "inlet_vision/config/board.yaml")
+        sim = Board.load(SRC / "inlet_bringup/config/board.yaml")
+        self.assertEqual((sim.symbol_size_m, sim.radius_ud_m, sim.radius_lr_m), (.0525, .0825, .0825))
+        for key in "UDLR":
+            self.assertEqual(field.payload(key), "FI675-" + key)
+            self.assertEqual(field.payload(key), sim.payload(key))
+        route = read_yaml(SRC / "inlet_mission/config/waypoints.yaml")
+        self.assertEqual(route["frame_id"], "map")
+        self.assertEqual(route["waypoints"], [[0., 0., 1.], [1.5, 0., 1.], [1.5, 2., 1.]])

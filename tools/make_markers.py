@@ -119,6 +119,10 @@ def make_pdf(board, matrices, output, font):
             p.rect(x*mm + u*step, (297-y)*mm - (v+1)*step, w*step, step)
         c.drawPath(p, stroke=0, fill=1)
 
+    def dimension(value):
+        # Round only the captions. The vector paths keep the exact module pitch.
+        return f"{value:.2f}".rstrip("0").rstrip(".")
+
     frame(1)
     text(15, 37, "进料口四码定位", 25)
     text(15, 47, "俯视安装图    /    示意图请勿剪贴，码贴见后四页", 12, MUTED)
@@ -148,9 +152,9 @@ def make_pdf(board, matrices, output, font):
             ("单张裁后边长", side)]):
         x = 15 + i*62
         text(x, 200, label, 10, MUTED)
-        text(x, 211, "%g mm" % value, 17, TEAL, "Helvetica-Bold")
+        text(x, 211, dimension(value) + " mm", 17, TEAL, "Helvetica-Bold")
     text(15, 227, "01    量取页脚标尺。按四角裁切线剪下整张方贴，保留白边。", 11)
-    text(15, 239, "02    以进料口中心为原点。四个码心放在同一水平面上的十字轴线上。", 11)
+    text(15, 239, "02    俯视时检修门在下方 D 侧，机头指向 U 侧。四个码心与孔心共面。", 11)
     text(15, 251, "03    四张朝向一致。左上、右上、左下为定位方块，右下无定位方块。", 11)
     text(15, 263, "04    表面保持平整、哑光。检查推杆全行程与码贴、进料口均无干涉。", 11)
     c.showPage()
@@ -170,8 +174,9 @@ def make_pdf(board, matrices, output, font):
             line(u+sign_x, 143, u+4*sign_x, 143, TEAL, 0.36)
         for v, sign in ((y, -1), (y+side, 1)):
             line(105, v+sign, 105, v+4*sign, TEAL, 0.36)
-        text(15, 248, "裁后 %g × %g mm    /    码体 %g mm    /    单侧白边 %g mm" %
-             (side, side, 1000*board.symbol_size_m, (side-1000*board.symbol_size_m)/2), 12)
+        symbol = 1000 * board.symbol_size_m
+        text(15, 248, f"裁后 {dimension(side)} × {dimension(side)} mm    /    码体 {dimension(symbol)} mm"
+             f"    /    单侧白边 {dimension((side-symbol)/2)} mm", 12)
         text(15, 259, "黑色短线为裁切参照，绿色短线对应码心。请保留完整白边。", 11, MUTED)
         c.showPage()
     c.save()

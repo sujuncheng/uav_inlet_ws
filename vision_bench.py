@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""FI675 / FI01 USB 相机台架预览。仅读取图像，不使用 ROS、飞控或舵机。"""
+"""FI675 USB 相机台架预览。仅读取图像，不使用 ROS、飞控或舵机。"""
 import argparse
 from contextlib import ExitStack
 import os
@@ -82,7 +82,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     choice = ap.add_mutually_exclusive_group()
     choice.add_argument("--board", type=Path, help="明确指定码板 YAML 文件")
-    choice.add_argument("--fi675", action="store_true", help="仅读取 FI675 码板尺寸与编号")
+    choice.add_argument("--fi675", action="store_true", help="兼容旧命令，按默认实机码板检查 FI675 站号")
     source = ap.add_mutually_exclusive_group()
     source.add_argument("--device", help="V4L2 设备编号或 /dev/video* 路径")
     source.add_argument("--photo", type=Path, help="用一张原始图复测，不打开相机")
@@ -95,10 +95,10 @@ def main():
     args = ap.parse_args()
     if args.frames < 0 or (args.size and min(args.size) < 1):
         ap.error("帧数或分辨率无效")
-    board_path = config_path("board.yaml", sim=args.fi675, explicit=args.board)
+    board_path = config_path("board.yaml", explicit=args.board)
     board = Board.load(board_path)
     if args.fi675 and board.station != "FI675":
-        ap.error("所选仿真板的站号不是 FI675，请用 --board 指定实物对应的文件")
+        ap.error("实机码板站号应为 FI675，请核对 " + str(board_path))
     profile = None
     if not args.photo or args.level:
         profile = camera_profile(args.vehicle, raw=not args.level)

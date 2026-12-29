@@ -16,9 +16,10 @@ from inlet_vision import config_paths as paths
 from inlet_vision.config import read_yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tools")]
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tools"), str(ROOT)]
 import scene
 import launch_sensors
+import vision_bench
 from bench_camera import load_target, read_camera, sim_camera, sim_target_pose
 
 
@@ -81,15 +82,29 @@ class LocalConfigTest(unittest.TestCase):
         self.assertEqual(paths.config_path("waypoints.yaml", explicit=self.root / "missing.yaml"),
                          self.root / "missing.yaml")
         bad = self.local / "board.yaml"
-        bad.write_text("station: FI675\nstation: FI01\n")
+        bad.write_text("station: FI675\nstation: FI675\n")
         with self.assertRaisesRegex(ValueError, "duplicate"):
             load_target(False, None, None)
-        self.assertEqual(load_target(True, None, None)[0].station, "FI675")
-        self.assertEqual(load_target(False, paths.template("board.yaml"), None)[0].station, "FI01")
+        sim, _ = load_target(True, None, None)
+        field, _ = load_target(False, paths.template("board.yaml"), None)
+        self.assertEqual((sim.station, sim.symbol_size_m), ("FI675", .0525))
+        self.assertEqual((field.station, field.symbol_size_m), ("FI675", .050))
         bad.unlink()
         bad.symlink_to("missing.yaml")
         with self.assertRaises(ValueError):
             paths.config_path("board.yaml")
+
+    def test_bench_fi675_flag_always_uses_physical_geometry(self):
+        board = self.write("board.yaml", read_yaml(paths.template("board.yaml")))
+        self.write("sim/board.yaml", read_yaml(paths.template("sim/board.yaml")))
+        marker = ROOT / "src/inlet_vision/markers/U.png"
+        for flags in ([], ["--fi675"]):
+            out = io.StringIO()
+            argv = ["vision_bench.py", "--photo", str(marker), "--headless", *flags]
+            with patch.object(sys, "argv", argv), contextlib.redirect_stdout(out):
+                vision_bench.main()
+            self.assertIn(f"码板 {board} 站号 FI675", out.getvalue())
+            self.assertIn("QR 1/4   U", out.getvalue())
 
     def test_scene_tools_and_snapshot_share_the_same_selection(self):
         cfg = read_yaml(paths.template("simulation.yaml"))
