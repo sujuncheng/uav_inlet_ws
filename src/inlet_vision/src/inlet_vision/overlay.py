@@ -2,6 +2,8 @@
 import cv2
 import numpy as np
 
+from .geometry import predicted_centers
+
 DARK = (46, 32, 19)
 WHITE = (249, 247, 242)
 MINT = (175, 234, 87)
@@ -9,6 +11,20 @@ CYAN = (244, 208, 54)
 ORANGE = (23, 161, 255)
 LINE = cv2.LINE_AA
 FONT = cv2.FONT_HERSHEY_SIMPLEX
+
+
+def draw_missing(out, board, camera, result, scale, band=0):
+    h, w = out.shape[:2]
+    # A projected center is only a hint. Do not outline it as a decoded tag.
+    try:
+        predicted = predicted_centers(board, camera, result)
+    except (ValueError, cv2.error):
+        predicted = {}
+    for key, uv in predicted.items():
+        if 0 <= uv[0] < w and band < uv[1] < h-band:
+            px, py = np.rint(uv).astype(int)
+            cv2.circle(out, (px, py), 9, ORANGE, 2, LINE)
+            cv2.putText(out, key+"?", (px+12, py-5), FONT, scale, ORANGE, 2, LINE)
 
 
 def draw(image, board, camera, markers, result, reason, phase):
@@ -44,6 +60,7 @@ def draw(image, board, camera, markers, result, reason, phase):
     cv2.drawMarker(out, p, DARK, cv2.MARKER_CROSS, 22, 4, LINE)
     cv2.drawMarker(out, p, CYAN, cv2.MARKER_CROSS, 22, 2, LINE)
     if result:
+        draw_missing(out, board, camera, result, scale, band)
         t = tuple(np.rint(center).astype(int))
         du, dv = center - principal
         if np.hypot(du, dv) >= 32:

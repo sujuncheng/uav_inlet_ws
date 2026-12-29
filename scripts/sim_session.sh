@@ -14,7 +14,7 @@ keep="$5"
 model="${INLET_SIM_MODEL:-iris_vision}"
 [[ "$model" == iris || "$model" == iris_vision ]] || exit 2
 fault="${INLET_SIM_FAULT:-none}"
-[[ "$fault" == none || "$fault" == lost || "$fault" == no_ack ]] || exit 2
+[[ "$fault" == none || "$fault" == lost || "$fault" == blink || "$fault" == edge || "$fault" == no_ack ]] || exit 2
 px4="${PX4_ROOT:-$HOME/PX4-Autopilot}"
 # shellcheck disable=SC1091
 source devel/setup.bash
@@ -22,7 +22,9 @@ source devel/setup.bash
 source "$px4/Tools/simulation/gazebo-classic/setup_gazebo.bash" "$px4" "$px4/build/px4_sitl_default" >/dev/null
 export ROS_PACKAGE_PATH="$ROS_PACKAGE_PATH:$px4:$px4/Tools/simulation/gazebo-classic/sitl_gazebo-classic"
 classic="$px4/Tools/simulation/gazebo-classic/sitl_gazebo-classic"
-auto="$(python3 scripts/scene.py "$run" "$classic/models" "$model" "$visible")"
+scene_args=()
+if [[ "$fault" == edge ]]; then scene_args+=(--edge); fi
+auto="$(python3 scripts/scene.py "$run" "$classic/models" "$model" "$visible" "${scene_args[@]}")"
 case "$auto" in
     true) defer=false ;;
     false) defer=true ;;
@@ -90,6 +92,7 @@ rosrun rosout rosout __name:=rosout >"$run/rosout.log" 2>&1 &
 rosout=$!
 roslaunch --sigint-timeout=4 --sigterm-timeout=2 inlet_bringup sitl.launch \
     result:="$run/result.json" visible:="$visible" model:="$model" gui:="$gui" \
+    simulation:="$run/simulation.yaml" board:="$run/board.yaml" \
     world:="$run/station.world" sdf:="$run/iris_downward_depth_camera.sdf" mount:="$(cat "$run/mount.txt")" \
     auto_start:="$auto" defer_control:="$defer" fault:="$fault" >"$run/platform.log" 2>&1 &
 launch=$!
@@ -115,7 +118,7 @@ if [[ "$defer" == true ]]; then
     python3 scripts/check_camera.py "$run" "$control"
 fi
 timeout -k 3 180 bash start_mission.sh --sim \
-    "$PWD/src/inlet_bringup/config/waypoints.yaml" "$run/mission.yaml" 2>&1 | tee "$run/mission.log"
+    "$run/waypoints.yaml" "$run/mission.yaml" 2>&1 | tee "$run/mission.log"
 python3 tests/check_sitl.py "$run/result.json"
 if [[ "$keep" == true ]]; then
     echo "[SITL] 降落完成，保持场景。按 Ctrl+C 结束。"

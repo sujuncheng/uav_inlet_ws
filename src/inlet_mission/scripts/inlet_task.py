@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """One ROS caller owns all flight goals, renewals and the land service."""
 import argparse
+from dataclasses import replace
 import math
 import os
 import secrets
@@ -16,8 +17,10 @@ import rospy
 from std_msgs.msg import Bool, String, Time, Int32MultiArray, Int32
 from std_srvs.srv import Trigger
 
+from inlet_vision.board import Board
+from inlet_vision.config_paths import config_path
 from inlet_vision.msg import InletObservation
-from inlet_mission.guidance import Fix
+from inlet_mission.guidance import CONFLICT, Fix
 from inlet_mission.mission import Mission
 from inlet_mission.settings import Route, Settings
 
@@ -35,7 +38,8 @@ def check_graph(sim, cfg):
     if not graph.getParam("/uav_ctrl_node/goal_heartbeat_timeout") > 0:
         raise ValueError("controller heartbeat watchdog must be enabled")
     base = "/inlet_sim/servo" if sim else "/uav_servo"
-    pubs = dict(graph.getSystemState()[0])
+    publishers, subscribers, _ = graph.getSystemState()
+    pubs, subs = dict(publishers), dict(subscribers)
     if sim and any(pubs.get("/iris/camera/rgb/"+name) != ["/gazebo"]
                    for name in ("image_raw", "camera_info")):
         raise ValueError("SITL needs the native Gazebo downward RGB camera and calibration")
@@ -46,6 +50,16 @@ def check_graph(sim, cfg):
         raise ValueError("expected a single uav_ctrl_node setpoint publisher")
     if len(pubs.get("/inlet/observation", [])) != 1:
         raise ValueError("expected one inlet vision node")
+    if not sim and cfg.release_enabled:
+        missing = []
+        if not subs.get(base + "/command"):
+            missing.append(base + "/command 无接收端")
+        count = len(pubs.get(base + "/ack", []))
+        if count != 1:
+            missing.append(f"{base}/ack 应有 1 个发布端，实际 {count} 个")
+        if missing:
+            raise ValueError("投放已启用，舵机预检失败，未启动任务。"
+                             + "、".join(missing) + "。请保持锁桨，核对舵机桥接和串口。")
     return base
 
 
@@ -73,8 +87,10 @@ class Adapter:
         self.velocity = rospy.Publisher("/uav_ctrl/cmd_vel", TwistStamped, queue_size=1)
         self.services = {name: rospy.ServiceProxy("/uav_ctrl/"+name.lower(), Trigger)
                          for name in ("HOVER", "RESUME", "LAND")}
-        self.servo = rospy.Publisher(servo+"/command", Int32MultiArray, queue_size=1, latch=False)
-        self.acks = rospy.Subscriber(servo+"/ack", Int32, self.ack, queue_size=8)
+        self.servo = self.acks = None
+        if cfg.release_enabled:
+            self.servo = rospy.Publisher(servo+"/command", Int32MultiArray, queue_size=1, latch=False)
+            self.acks = rospy.Subscriber(servo+"/ack", Int32, self.ack, queue_size=8)
         self.receipts = [rospy.Subscriber("/uav_ctrl/"+name+"_stamp", Time,
                                           self.receipt, name, queue_size=10)
                          for name in ("accepted", "reached", "rejected", "cancelled")]
@@ -131,10 +147,13 @@ class Adapter:
         c = msg.center
         fix = None
         ready = msg.header.frame_id == "map" and msg.camera_ready
-        if ready and msg.valid and math.isfinite(msg.rms_px) and msg.rms_px >= 0:
-            fix = Fix(msg.header.stamp.to_sec(), (c.x, c.y, c.z), msg.yaw, msg.marker_mask)
         with self.lock:
-            self.core.observation(msg.station, ready, fix, *self.timing(msg))
+            framing = (self.core.phase in ("VISUAL", "COARSE") and msg.framing_valid
+                       and 0 < msg.marker_mask < 15)
+            if ready and (msg.valid or framing) and math.isfinite(msg.rms_px) and msg.rms_px >= 0:
+                fix = Fix(msg.header.stamp.to_sec(), (c.x, c.y, c.z), msg.yaw, msg.marker_mask,
+                          tuple(msg.framing_xy) if framing else ())
+            self.core.observation(msg.station, ready, fix, *self.timing(msg), reason=msg.reason)
 
     def call_service(self, kind, phase):
         with self.lock:
@@ -170,28 +189,46 @@ class Adapter:
                 rospy.logerr("[inlet] waypoint timeout, contingency land, no release")
             threading.Thread(target=self.call_service, args=(kind, self.core.phase), daemon=True).start()
         elif kind == "RELEASE":
+            if not self.core.cfg.release_enabled or self.servo is None:
+                raise RuntimeError("投放已禁用，拒绝舵机命令")
             rospy.loginfo("[inlet] send servo id=%d once, elapsed=%.3f s", data[0],
                           time.monotonic() - self.core.delay_at)
             self.servo.publish(Int32MultiArray(data=data))
 
     def run(self):
         phase = decision = None
+        last_wait, last_report = (), -math.inf
         for name in self.services:
             rospy.wait_for_service("/uav_ctrl/"+name.lower(), timeout=min(2., self.core.route.startup))
         while not rospy.is_shutdown():
             with self.lock:
                 links = all(t.get_num_connections() for t in [self.poses, self.beats, self.velocity, *self.receipts])
-                servo = self.servo.get_num_connections() > 0 and self.acks.get_num_connections() == 1
-                command = self.core.tick(time.monotonic(), rospy.Time.now().to_nsec(), links, servo)
-                if self.core.decision and (not decision or decision.action != self.core.decision.action):
+                servo = (self.servo is not None and self.servo.get_num_connections() > 0
+                         and self.acks.get_num_connections() == 1)
+                now = time.monotonic()
+                command = self.core.tick(now, rospy.Time.now().to_nsec(), links, servo)
+                current = self.core.decision
+                if current and (not decision or (current.action, current.detail) != (decision.action, decision.detail)):
                     decision = self.core.decision
-                    rospy.loginfo("[inlet] %s error=%.3f m height=%.3f m yaw_error=%.2f deg",
+                    if decision.action == "ACQUIRED":
+                        guide = self.core.guide
+                        rospy.loginfo("[inlet] LOCK map=(%.4f, %.4f, %.4f) U=%.2f deg frames=%d",
+                                      *guide.lock.center, math.degrees(guide.lock.yaw), len(guide.samples))
+                    if decision.detail == CONFLICT:
+                        rospy.logwarn("[inlet] 观测偏离锁定点 %.3f m，航向差 %.2f deg",
+                                      *self.core.guide.conflict)
+                    rospy.loginfo("[inlet] %s error=%.3f m height=%.3f m yaw_error=%.2f deg %s",
                                   decision.action, decision.error, decision.height,
-                                  math.degrees(decision.yaw_error))
+                                  math.degrees(decision.yaw_error), decision.detail)
                 if phase != self.core.phase:
                     phase = self.core.phase
                     rospy.loginfo("[inlet] phase=%s", phase)
                     self.status.publish(String(data=phase))
+                if phase == "WAIT" and now - self.core.start >= 0.5:
+                    reasons = self.core.wait_reasons
+                    if now - last_report >= (0.5 if reasons != last_wait else 5.0):
+                        rospy.loginfo("[inlet] WAIT 未就绪项  %s", " | ".join(reasons))
+                        last_wait, last_report = reasons, now
                 if self.core.done:
                     level = rospy.loginfo if phase == "COMPLETE" else rospy.logerr
                     level("[inlet] %s", self.core.reason)
@@ -207,11 +244,19 @@ def main():
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--sim", action="store_true")
     target.add_argument("--physical", action="store_true")
-    parser.add_argument("--waypoints", required=True)
-    parser.add_argument("--config", required=True)
+    parser.add_argument("--waypoints")
+    parser.add_argument("--config")
     args = parser.parse_args()
-    cfg = Settings.load(args.config)
-    route = Route.load(args.waypoints)
+    config = config_path("mission.yaml", explicit=args.config)
+    waypoints = config_path("waypoints.yaml", sim=args.sim, explicit=args.waypoints)
+    print(f"[inlet] mission={config}  waypoints={waypoints}", flush=True)
+    cfg = Settings.load(config)
+    if args.sim and args.config is None:
+        board = Board.load(config_path("board.yaml", sim=True))
+        cfg = replace(cfg, station=board.station, physical_verified=False)
+    route = Route.load(waypoints)
+    print("[inlet] release_enabled=" + str(cfg.release_enabled).lower()
+          + ("，降落上锁后延时投放" if cfg.release_enabled else "，降落上锁后结束，禁止投放"), flush=True)
     servo = check_graph(args.sim, cfg)
     rospy.init_node("inlet_task", anonymous=True)
     return Adapter(route, cfg, servo).run()

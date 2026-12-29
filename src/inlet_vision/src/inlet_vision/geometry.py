@@ -109,8 +109,25 @@ def _similarity(model, image):
     return image.mean() - coefficient * model.mean(), coefficient
 
 
-def estimate(board, camera, detections):
-    """detections is a sequence of (payload, 4x2 black-symbol polygon) pairs."""
+def framing_target(camera, body_xyz, result):
+    """Map XY to center the view at this attitude. Both poses belong to the image stamp."""
+    axis = camera.r[:, 2]
+    footprint = camera.xyz + axis * ((result.center[2] - camera.xyz[2]) / axis[2])
+    return np.asarray(body_xyz)[:2] + result.center[:2] - footprint[:2]
+
+
+def predicted_centers(board, camera, result):
+    """Preview only. Project missing label centers, without creating any detections."""
+    missing = {d: board.centers[d] for i, d in enumerate(DIRECTIONS) if not result.mask & (1 << i)}
+    if not missing:
+        return {}
+    xy = np.asarray(list(missing.values())) * np.exp(1j * result.yaw)
+    points = result.center + np.column_stack((xy.real, xy.imag, np.zeros(len(xy))))
+    return dict(zip(missing, camera.project(points)))
+
+
+def estimate(board, camera, detections, *, allow_framing=False):
+    """Use measured black-symbol corners only. Two-code solutions are for framing only."""
     expected = {board.payload(d): d for d in DIRECTIONS}
     seen = {}
     for payload, points in detections:
@@ -126,7 +143,7 @@ def estimate(board, camera, detections):
                 or np.linalg.norm(points - np.roll(points, 1, axis=0), axis=1).min() < board.min_side_px):
             raise ValueError("invalid/clipped/small " + direction)
         seen[direction] = points
-    if len(seen) < board.min_codes:
+    if len(seen) < (2 if allow_framing else board.min_codes):
         raise ValueError("only %d code(s)" % len(seen))
 
     polygons = np.array(list(seen.values()))

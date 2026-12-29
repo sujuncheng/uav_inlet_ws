@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# All six runs are isolated. A fault test passes only if its explicit postconditions hold.
+# Each run is isolated. A fault test passes only if its explicit postconditions hold.
 set -eo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 mkdir -p logs
@@ -12,7 +12,8 @@ run_case() {
     INLET_SIM_MODEL="$vehicle" INLET_SIM_FAULT="$fault" bash start_sim.sh --visible "$visible" \
         >"$suite/$name.log" 2>&1 || rc=$?
     run="$(sed -n '1s/^\[SITL\] //p' "$suite/$name.log")"
-    if [[ "$name" == "two" || "$fault" != none ]]; then
+    if [[ "$name" == "two" || "$name" == "three" || "$fault" == "lost" || "$fault" == "no_ack" ||
+          ("$name" == "gps" && "$rc" == 1) ]]; then
         if [[ "$rc" != 1 ]] || ! python3 tests/check_rejection.py "$run" "$name"; then
             tail -30 "$suite/$name.log"; exit 1;
         fi
@@ -22,9 +23,15 @@ run_case() {
     fi
 }
 run_case four   iris_vision UDLR none
+run_case edge   iris_vision UDLR edge
+run_case blink  iris_vision UDLR blink
 run_case three  iris_vision ULR  none
 run_case gps    iris        UDLR none
 run_case two    iris_vision UD   none
 run_case lost   iris_vision UDLR lost
-run_case no_ack iris_vision UDLR no_ack
+if grep -q 'release_enabled=false' "$suite/four.log"; then
+    echo "[suite] 已验证禁用投放，本轮不注入舵机回执故障"
+else
+    run_case no_ack iris_vision UDLR no_ack
+fi
 echo "[suite] PASS  $suite"

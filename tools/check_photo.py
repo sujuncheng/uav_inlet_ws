@@ -19,7 +19,7 @@ from inlet_vision.geometry import estimate  # noqa: E402
 def report(board, settings, camera, image):
     if image is None or image.shape[1::-1] != camera.size:
         raise ValueError("照片无法读取或原始分辨率与标定不符")
-    markers = detect(image, board)
+    markers = detect(image, board, retry_empty=True)
     result = estimate(board, camera, markers)
     cfg = settings.approach
     used = "".join(d for i, d in enumerate(DIRECTIONS) if result.mask & (1 << i))
@@ -28,6 +28,8 @@ def report(board, settings, camera, image):
     dx, dy = result.center[:2] - np.asarray(cfg.outlet_xy_m)
     height = -result.center[2]
     print(f"{board.station}  有效码 {used}  角点重投影 RMS {result.rms:.2f} px")
+    if len(used) < 4:
+        print("当前帧只够复核，首次锁定需要同帧四码。")
     print(f"进料口相对机体原点  前 {result.center[0]*1000:+.1f} mm  "
           f"左 {result.center[1]*1000:+.1f} mm  下 {height*1000:.1f} mm")
     print(f"进料口相对当前投放口投影  前 {dx*1000:+.1f} mm  左 {dy*1000:+.1f} mm  "
@@ -62,16 +64,15 @@ def main():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--sim", action="store_true", help="使用投影码图和已知模拟外参")
     source.add_argument("--photo", type=Path, help="无裁切、无旋转、未去畸变的照片")
+    parser.add_argument("--vehicle", help="底座机体档案目录，默认读取 sensors.yaml 的 vehicle")
     parser.add_argument("--calibration", type=Path)
     parser.add_argument("--mount", nargs=7, type=float, metavar=("X", "Y", "Z", "QX", "QY", "QZ", "QW"))
     parser.add_argument("--board", type=Path)
     parser.add_argument("--config", type=Path)
     parser.add_argument("--output", type=Path, help="另存标注图，支持 PNG 或 JPG")
     args = parser.parse_args()
-    if args.sim and (args.calibration or args.mount):
+    if args.sim and (args.calibration or args.mount or args.vehicle):
         parser.error("--sim 使用固定仿真相机，请勿混用实机标定")
-    if args.photo and not (args.calibration and args.mount):
-        parser.error("--photo 需要同时提供 --calibration 和 --mount")
     if args.output and (args.output.suffix.lower() not in (".png", ".jpg", ".jpeg")
                         or (args.photo and args.output.resolve() == args.photo.resolve())):
         parser.error("请指定独立的 PNG 或 JPG 输出文件")
@@ -83,7 +84,7 @@ def main():
         center, yaw = sim_target_pose()
         image = station.render(camera, center, math.radians(yaw))
     else:
-        camera = level_camera(*read_camera(args.calibration, args.mount))
+        camera = level_camera(*read_camera(args.calibration, args.mount, vehicle=args.vehicle))
         image = cv2.imread(str(args.photo), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
     markers, result = report(board, settings, camera, image)
     if args.output:

@@ -1,0 +1,69 @@
+"""Exercise the real task adapter against an in-memory ROS graph. Never open ROS sockets."""
+from dataclasses import replace
+import importlib.util
+import os
+from pathlib import Path
+import sys
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+from inlet_mission.mission import Command
+from inlet_mission.settings import Route, Settings
+
+
+ROOT = Path(__file__).resolve().parents[1] / "src/inlet_mission"
+
+
+class StartupTest(TestCase):
+    def setUp(self):
+        modules = {key: Mock() for key in (
+            "rospy", "rosgraph", "geometry_msgs.msg", "mavros_msgs.msg", "std_msgs.msg",
+            "std_srvs.srv", "inlet_vision.msg")}
+        spec = importlib.util.spec_from_file_location("offline_inlet_task", ROOT / "scripts/inlet_task.py")
+        self.task = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, modules):
+            spec.loader.exec_module(self.task)
+        env = patch.dict(os.environ, ROS_MASTER_URI="http://localhost:11311")
+        env.start()
+        self.addCleanup(env.stop)
+        self.cfg = replace(Settings.load(ROOT / "config/mission.yaml"), physical_verified=True)
+        self.route = Route([(0., 0., 1., None)], "map", 5., 10., 20.)
+        graph = self.task.rosgraph.Master.return_value
+        graph.hasParam.return_value = False
+        graph.getParam.side_effect = {"/uav_ctrl_node/if_physical": True,
+                                      "/uav_ctrl_node/goal_heartbeat_timeout": 1.}.__getitem__
+        self.pubs = {"/mavros/setpoint_raw/local": ["/uav_ctrl_node"],
+                     "/inlet/observation": ["/inlet_detector"]}
+        self.subs = {}
+        graph.getSystemState.return_value = (self.pubs, self.subs, {})
+
+    def test_full_mission_preflight_requires_both_servo_endpoints(self):
+        with self.assertRaisesRegex(ValueError, r"/uav_servo/command.*?/uav_servo/ack"):
+            self.task.check_graph(False, self.cfg)
+        self.subs["/uav_servo/command"] = ["/bridge"]
+        with self.assertRaisesRegex(ValueError, "/uav_servo/ack"):
+            self.task.check_graph(False, self.cfg)
+        self.pubs["/uav_servo/ack"] = ["/bridge", "/duplicate"]
+        with self.assertRaisesRegex(ValueError, "/uav_servo/ack"):
+            self.task.check_graph(False, self.cfg)
+        self.task.rospy.Publisher.assert_not_called()
+        self.pubs["/uav_servo/ack"] = ["/bridge"]
+        prefix = self.task.check_graph(False, self.cfg)
+        adapter = self.task.Adapter(self.route, self.cfg, prefix)
+        self.assertIsNotNone(adapter.servo)
+        self.assertIsNotNone(adapter.acks)
+
+    def test_landing_only_advertises_no_servo_topics_or_commands(self):
+        cfg = replace(self.cfg, release_enabled=False)
+        prefix = self.task.check_graph(False, cfg)
+        adapter = self.task.Adapter(self.route, cfg, prefix)
+        for factory in (self.task.rospy.Publisher, self.task.rospy.Subscriber):
+            self.assertFalse(any(call.args[0].startswith("/uav_servo/") for call in factory.call_args_list))
+        with self.assertRaisesRegex(RuntimeError, "投放已禁用"):
+            adapter.dispatch(Command("RELEASE", [1, 90, 90, 90]))
+        self.task.rospy.Publisher.return_value.publish.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "physical_verified"):
+            self.task.check_graph(False, replace(cfg, physical_verified=False))
+        del self.pubs["/inlet/observation"]
+        with self.assertRaisesRegex(ValueError, "vision"):
+            self.task.check_graph(False, cfg)

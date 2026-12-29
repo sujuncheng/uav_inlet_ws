@@ -12,16 +12,19 @@ sys.path[:0] = [str(SRC / pkg / "src") for pkg in ("inlet_vision", "inlet_missio
 from bench_camera import level_camera, load_target, read_camera, sim_camera, sim_target_pose  # noqa: E402
 
 
-def check(board, settings, intrinsics, mount, height, yaw, offset):
+def check(board, settings, intrinsics, mount, height, yaw, offset, *, centered=False):
     cam = level_camera(intrinsics, mount, height)
     size = cam.size
     a = settings.approach
     if not board.min_camera_height_m <= cam.xyz[2] <= board.max_camera_height_m:
         raise ValueError("相机高度不在有效定位范围内")
     visible, sides, gaps = [], [], []
+    target = a.outlet_xy_m
+    if centered:
+        axis = cam.r[:, 2]
+        target = cam.xyz[:2] - cam.xyz[2] * axis[:2] / axis[2]
     for theta in np.linspace(0., 2*math.pi, 16, endpoint=False):
-        center = [a.outlet_xy_m[0] + offset*math.cos(theta),
-                  a.outlet_xy_m[1] + offset*math.sin(theta), 0.]
+        center = [target[0] + offset*math.cos(theta), target[1] + offset*math.sin(theta), 0.]
         n = 0
         for key, loc in board.centers.items():
             for scale in (1., board.paper_m / board.symbol_size_m):
@@ -41,8 +44,9 @@ def check(board, settings, intrinsics, mount, height, yaw, offset):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    group = ap.add_mutually_exclusive_group(required=True)
+    group = ap.add_mutually_exclusive_group()
     group.add_argument("--sim", action="store_true")
+    group.add_argument("--vehicle", help="底座机体档案目录，默认读取 sensors.yaml 的 vehicle")
     group.add_argument("--calibration", type=Path)
     ap.add_argument("--mount", nargs=7, type=float, metavar=("X", "Y", "Z", "QX", "QY", "QZ", "QW"))
     ap.add_argument("--height", type=float,
@@ -67,20 +71,24 @@ def main():
     if args.sim and args.mount:
         ap.error("--sim 使用固定仿真相机，请勿混用实机外参")
     try:
-        intrinsics, mount = sim_camera() if args.sim else read_camera(args.calibration, args.mount)
+        intrinsics, mount = sim_camera() if args.sim else read_camera(
+            args.calibration, args.mount, vehicle=args.vehicle)
     except (OSError, ValueError, TypeError, KeyError) as exc:
         ap.error(str(exc))
     yaw_final = -a.yaw_offset_deg if a.align_yaw else args.yaw
-    checks = [("末点", args.height, args.yaw, args.offset),
-              ("交接", a.handoff_height_m, yaw_final, a.xy_tolerance_m)]
+    checks = [("末点", args.height, args.yaw, args.offset, 2, False),
+              ("视场居中", args.height, args.yaw, 0., 4, True),
+              ("交接", a.handoff_height_m, yaw_final, a.xy_tolerance_m, max(a.min_codes, board.min_codes), False)]
     ok = True
     print("水平机体，16 个偏移方向，投影检查不含运动模糊和遮挡。")
-    for label, height, yaw, offset in checks:
+    for label, height, yaw, offset, minimum, centered in checks:
         count, short_side, margin = check(board, settings, intrinsics, mount, height,
-                                          math.radians(yaw), offset)
+                                          math.radians(yaw), offset, centered=centered)
         print(f"{label}  高度 {height:.3f} m  偏移 {offset:.3f} m  最少可见 {count}/4  "
               f"最短码边 {short_side:.1f} px  最小白边外余量 {margin:.1f} px")
-        ok &= count >= max(a.min_codes, board.min_codes)
+        ok &= count >= minimum
+        if label == "末点" and 2 <= count < 4:
+            print("部分方位可能需要先粗对准。居中时必须能完整看见四码。")
     if not ok:
         sys.exit("码边过小或超出视场。调整布局、视场或交接高度，复测后再飞。")
 

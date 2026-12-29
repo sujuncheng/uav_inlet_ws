@@ -10,8 +10,8 @@ import threading
 
 import cv2
 from cv_bridge import CvBridge
-from gazebo_msgs.msg import ModelStates
-from gazebo_msgs.srv import DeleteModel
+from gazebo_msgs.msg import ModelState, ModelStates
+from gazebo_msgs.srv import DeleteModel, SetModelState
 import message_filters
 from geometry_msgs.msg import PoseStamped, TwistStamped
 from mavros_msgs.msg import ExtendedState, State
@@ -20,6 +20,7 @@ import rospy
 from sensor_msgs.msg import CameraInfo, Image
 from std_msgs.msg import Int32, Int32MultiArray, String, Time
 
+from inlet_mission.settings import Settings
 from inlet_vision.geometry import rotation
 from inlet_vision.msg import InletObservation
 
@@ -31,10 +32,11 @@ class Fixture:
                 or rospy.get_param("/uav_ctrl_node/if_physical", True) is not False):
             raise ValueError("SITL-only fixture")
         self.output = Path(rospy.get_param("~result"))
+        self.release_enabled = Settings.load(self.output.with_name("mission.yaml")).release_enabled
         self.trace = self.output.with_name("tracking.csv").open("w", newline="", buffering=1)
         self.commands_file = self.output.with_name("velocity.csv").open("w", newline="", buffering=1)
         self.motion = csv.writer(self.commands_file)
-        self.motion.writerow(("stamp", "vx", "vy", "vz", "yaw_rate"))
+        self.motion.writerow(("stamp", "vx", "vy", "vz", "yaw_rate", "phase"))
         self.rows = csv.writer(self.trace)
         self.rows.writerow(("stamp", "phase", "valid", "reason", "mask", "rms", "cx", "cy", "cz",
                             "yaw_deg", "px", "py", "pz", "true_x", "true_y", "true_z"))
@@ -67,7 +69,9 @@ class Fixture:
         self.fix = message_filters.Subscriber("/inlet/observation", InletObservation, queue_size=5)
         self.sync = message_filters.TimeSynchronizer([self.rgb, self.info, self.annotated, self.fix], 8)
         self.sync.registerCallback(self.capture)
-        self.ack = rospy.Publisher("/inlet_sim/servo/ack", Int32, queue_size=1)
+        # In landing-only runs keep a passive command counter but provide no ACK source.
+        self.ack = (rospy.Publisher("/inlet_sim/servo/ack", Int32, queue_size=1)
+                    if self.release_enabled else None)
         self.subs = [
             rospy.Subscriber("/gazebo/model_states", ModelStates, self.models, queue_size=1),
             rospy.Subscriber("/mavros/local_position/pose", PoseStamped, self.position, queue_size=2),
@@ -98,10 +102,13 @@ class Fixture:
                                width=width, height=height, K=list(info.K), D=list(info.D),
                                image=self.rgb.sub.resolved_name, info=self.info.sub.resolved_name)
             self.output.with_name("camera.json").write_text(json.dumps(self.camera, indent=2))
-        if obs.valid and self.phase in ("VISUAL", "TRACK"):
+        if obs.valid and self.phase in ("VISUAL", "COARSE", "TRACK"):
             self.good_frames += 1
-        if self.phase == "VISUAL":
-            key = "acquired" if obs.valid else "search"
+        if self.phase in ("VISUAL", "COARSE"):
+            if obs.framing_valid:
+                key = "framing"
+            else:
+                key = "acquired" if obs.valid else "search"
         elif self.phase == "TRACK" and self.descent_commands:
             if not obs.valid:
                 key = "loss"
@@ -135,6 +142,24 @@ class Fixture:
         else:
             rospy.logwarn("Gazebo removed inlet_labels")
 
+    def blink_labels(self):
+        # Hide only the rendered QR plane under the deck, without touching the
+        # collision model, image stream, estimator, or flight command topics.
+        move = rospy.ServiceProxy("/gazebo/set_model_state", SetModelState)
+        labels = ModelState(model_name="inlet_labels", reference_frame="world")
+        labels.pose.position.x, labels.pose.position.y = self.center[:2]
+        labels.pose.orientation.z = math.sin(self.yaw/2.)
+        labels.pose.orientation.w = math.cos(self.yaw/2.)
+        for offset in (-.1, 0.):
+            labels.pose.position.z = self.center[2] + offset
+            response = move(labels)
+            if not response.success:
+                rospy.logerr("Label movement failed: %s", response.status_message)
+                return
+            if offset:
+                rospy.sleep(.12)
+        rospy.loginfo("Gazebo restored inlet_labels")
+
     def position(self, msg):
         p = msg.pose.position
         self.local = [p.x, p.y, p.z]
@@ -166,7 +191,7 @@ class Fixture:
 
     def velocity(self, msg):
         v = msg.twist.linear
-        self.motion.writerow((msg.header.stamp.to_sec(), v.x, v.y, v.z, msg.twist.angular.z))
+        self.motion.writerow((msg.header.stamp.to_sec(), v.x, v.y, v.z, msg.twist.angular.z, self.phase))
         if not self.velocity_commands:
             self.first_velocity_after = len(self.reached)
         self.velocity_commands += 1
@@ -174,6 +199,8 @@ class Fixture:
             self.descent_commands += 1
             if self.fault == "lost" and self.descent_commands == 1:
                 threading.Thread(target=self.remove_labels, daemon=True).start()
+            if self.fault == "blink" and self.descent_commands == 1:
+                threading.Thread(target=self.blink_labels, daemon=True).start()
 
     def reach(self, msg):
         self.reached.add(msg.data.to_nsec())
@@ -195,22 +222,30 @@ class Fixture:
                 and not self.fcu.armed and self.ground == ExtendedState.LANDED_STATE_ON_GROUND):
             if self.confirmed_at is None:
                 self.confirmed_at = time.monotonic()
+                if not self.release_enabled:
+                    self.save_result([], None, None)
         else:
             self.confirmed_at = None
 
     def release(self, msg):
         self.commands += 1
+        dt = None if self.confirmed_at is None else time.monotonic() - self.confirmed_at
+        valid = (not msg.layout.dim and not msg.layout.data_offset and len(msg.data) in (4, 7)
+                 and msg.data[0] > 0 and all(0 <= v <= 180 for v in msg.data[1:]))
+        self.save_result(list(msg.data[1:]), dt, valid)
+        if (self.ack is not None and self.model is not None and valid and dt is not None
+                and self.commands == 1 and self.fault != "no_ack"):
+            self.ack.publish(Int32(data=msg.data[0]))
+
+    def save_result(self, angles, dt, valid):
         if self.model is None:
             return
         _, pos, r = self.model
         yaw = math.atan2(r[1, 0], r[0, 0])
-        dt = None if self.confirmed_at is None else time.monotonic() - self.confirmed_at
-        valid = (not msg.layout.dim and not msg.layout.data_offset and len(msg.data) in (4, 7)
-                 and msg.data[0] > 0 and all(0 <= v <= 180 for v in msg.data[1:]))
-        result = dict(velocity_commands=self.velocity_commands, descent_commands=self.descent_commands,
+        result = dict(fault=self.fault, velocity_commands=self.velocity_commands, descent_commands=self.descent_commands,
                       first_velocity_after=self.first_velocity_after, commands=self.commands, ground_delay_s=dt, protocol_ok=valid,
                       waypoint_count_at_visual=self.visual_after, goals=[p for _, p in self.goals],
-                      reached=len(self.reached), angles_deg=list(msg.data[1:]),
+                      reached=len(self.reached), angles_deg=angles, release_enabled=self.release_enabled,
                       camera=self.camera, synchronized_frames=self.frames, valid_visual_frames=self.good_frames,
                       airframe='iris_downward_depth_camera', deck_xyz=self.deck.tolist(),
                       board_xyz=self.center.tolist(), base_xyz=pos.tolist(),
@@ -219,8 +254,6 @@ class Fixture:
                       controller=self.controller, armed=self.fcu.armed if self.fcu else None,
                       ground=self.ground, markers=self.visible, vehicle=self.vehicle)
         self.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf8")
-        if valid and dt is not None and self.commands == 1 and self.fault != "no_ack":
-            self.ack.publish(Int32(data=msg.data[0]))
 
 
 if __name__ == "__main__":

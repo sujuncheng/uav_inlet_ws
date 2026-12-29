@@ -7,12 +7,15 @@ import sys
 import time
 
 import rosgraph
+from inlet_mission.settings import Settings
 
 
 def main(folder, launch, before_control=False):
     master = rosgraph.Master("/inlet_camera_check")
     topics = ["/iris/camera/rgb/image_raw", "/iris/camera/rgb/camera_info"]
-    required = ("/inlet/observation", "/inlet_sim/servo/ack")
+    required = ("/inlet/observation",)
+    if Settings.load(folder / "mission.yaml").release_enabled:
+        required += ("/inlet_sim/servo/ack",)
     if not before_control:
         required += ("/mavros/setpoint_raw/local",)
     deadline = time.monotonic() + 45
@@ -38,6 +41,9 @@ def main(folder, launch, before_control=False):
                 return
         time.sleep(0.2)
     print("Camera publishers", {k: v for k, v in pubs.items() if "camera" in k or "inlet" in k})
+    missing = [name for name in required + tuple(topics) if not pubs.get(name)]
+    if missing:
+        sys.exit("Missing SITL publishers " + ", ".join(missing))
     sys.exit("No synchronized Gazebo RGB/CameraInfo/debug sample within 45 s")
 
 

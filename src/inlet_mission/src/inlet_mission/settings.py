@@ -30,6 +30,12 @@ class Approach:
     outlet_xy_m: list
     align_yaw: bool
     yaw_offset_deg: float
+    # Defaults also apply to existing config/local profiles.
+    review_frames: int = 2
+    max_pose_step_m: float = 0.10
+    max_yaw_step_deg: float = 12.0
+    coarse_max_xy_mps: float = 0.06
+    coarse_timeout_s: float = 10.0
 
     def __post_init__(self):
         for f in fields(self):
@@ -45,6 +51,8 @@ class Approach:
             number(val, "outlet_xy_m", -2, 2, inclusive=True)
         if type(self.stable_frames) is not int or not 2 <= self.stable_frames <= 120:
             raise ValueError("stable_frames must be an integer between 2 and 120")
+        if type(self.review_frames) is not int or not 2 <= self.review_frames <= 120:
+            raise ValueError("review_frames must be an integer between 2 and 120")
         if not (self.observation_max_age_s <= 0.5
                 and self.observation_max_age_s < self.lost_timeout_s < self.timeout_s
                 and self.stable_time_s < self.timeout_s
@@ -52,7 +60,9 @@ class Approach:
                 and self.xy_gain <= 5 and self.max_xy_mps <= 0.8 and self.max_descent_mps <= 0.4
                 and self.min_height_m < self.handoff_height_m < self.max_height_m
                 and self.max_yaw_rate_deg_s <= 30 and self.max_tilt_deg < 45
-                and self.max_target_yaw_shift_deg < 90 and self.yaw_tolerance_deg < 90):
+                and self.max_target_yaw_shift_deg < 90 and self.yaw_tolerance_deg < 90
+                and self.max_pose_step_m <= 0.5 and self.max_yaw_step_deg <= 45
+                and self.coarse_max_xy_mps <= 0.15 and self.coarse_timeout_s <= 40):
             raise ValueError("Inconsistent approach limits")
 
 
@@ -83,12 +93,15 @@ class Settings:
     approach: Approach
     release: Release
     sim_auto_start: bool = True
+    release_enabled: bool = True  # Older profiles require the full servo interlock.
 
     def __post_init__(self):
         if type(self.physical_verified) is not bool:
             raise ValueError("physical_verified must be boolean")
         if type(self.sim_auto_start) is not bool:
             raise ValueError("sim_auto_start must be boolean")
+        if type(self.release_enabled) is not bool:
+            raise ValueError("release_enabled must be boolean")
         station_id(self.station)
         if self.release.capture_radius_m < self.approach.final_xy_tolerance_m:
             raise ValueError("pusher capture radius smaller than handoff tolerance")

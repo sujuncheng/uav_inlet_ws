@@ -25,6 +25,7 @@ from reportlab.pdfgen.canvas import Canvas
 VISION = ROOT / "src/inlet_vision"
 sys.path.insert(0, str(VISION / "src"))
 from inlet_vision.board import Board, DIRECTIONS, MODULES, QUIET  # noqa: E402
+from inlet_vision.config_paths import config_path  # noqa: E402
 from inlet_vision.decode import detect  # noqa: E402
 
 INK, MUTED, TEAL, LIGHT = "#102D3C", "#425E6B", "#006F69", "#D0DFE1"
@@ -178,13 +179,13 @@ def make_pdf(board, matrices, output, font):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--board", type=Path, default=VISION / "config/board.yaml")
+    parser.add_argument("--board", type=Path)
     parser.add_argument("--markers", type=Path, default=VISION / "markers")
     parser.add_argument("--pdf", type=Path, default=ROOT / "output/pdf/inlet_markers_A4.pdf")
     parser.add_argument("--font", default=font_path(), help="Path to a Chinese TrueType font")
     args = parser.parse_args()
     if not args.font:
         parser.error("Supply a Chinese TrueType font with --font")
-    board = Board.load(args.board)
+    board = Board.load(config_path("board.yaml", explicit=args.board))
     make_pdf(board, export(board, args.markers), args.pdf, args.font)
     print("Wrote", args.markers, "and", args.pdf)

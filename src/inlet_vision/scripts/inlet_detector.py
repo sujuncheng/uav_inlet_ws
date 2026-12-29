@@ -13,8 +13,9 @@ from std_msgs.msg import String
 import tf2_ros
 
 from inlet_vision.board import Board
+from inlet_vision.config_paths import config_path
 from inlet_vision.decode import detect
-from inlet_vision.geometry import Camera, PoseHistory, estimate, rotation
+from inlet_vision.geometry import Camera, PoseHistory, estimate, framing_target, rotation
 from inlet_vision.msg import InletObservation
 from inlet_vision.overlay import draw
 
@@ -29,7 +30,11 @@ def quat(v):
 
 class Detector:
     def __init__(self):
-        self.board = Board.load(rospy.get_param("~board_file"))
+        path = config_path("board.yaml", explicit=rospy.get_param("~board_file", "") or None)
+        self.board = Board.load(path)
+        # Do not turn an inferred path into a persistent override on the next rosrun.
+        rospy.set_param("~resolved_board_file", str(path))
+        rospy.loginfo("[inlet] board=%s  station=%s", path, self.board.station)
         self.frame = rospy.get_param("~optical_frame", "camera_optical_frame")
         self.bridge = CvBridge()
         self.tf = tf2_ros.Buffer()
@@ -89,7 +94,7 @@ class Detector:
             raise ValueError("no synchronized map pose")
         p, r = pose
         return Camera((img.width, img.height), info.K, info.D, info.distortion_model,
-                      p + r @ xyz(transform.translation), r @ rotation(quat(transform.rotation)))
+                      p + r @ xyz(transform.translation), r @ rotation(quat(transform.rotation))), p
 
     def process(self, img, info):
         msg = InletObservation()
@@ -101,14 +106,22 @@ class Detector:
             age = (rospy.Time.now() - msg.header.stamp).to_sec()
             if not -0.05 <= age < 0.35:
                 raise ValueError("stale image")
-            camera = self.camera(img, info)
+            camera, body_xyz = self.camera(img, info)
             image = self.bridge.imgmsg_to_cv2(img, desired_encoding="bgr8")
-            markers = detect(image, self.board)
+            # Avoid extra work on the way to the station. Small tags may only
+            # decode in the second sampling even when the first read was empty.
+            markers = detect(image, self.board, retry_empty=self.phase in ("VISUAL", "COARSE", "TRACK"))
             msg.camera_ready = True
-            result = estimate(self.board, camera, markers)
+            result = estimate(self.board, camera, markers, allow_framing=True)
             msg.center.x, msg.center.y, msg.center.z = result.center
             msg.marker_mask, msg.yaw, msg.rms_px = result.mask, result.yaw, result.rms
-            msg.valid = True
+            count = bin(result.mask).count("1")
+            msg.valid = count >= self.board.min_codes
+            if count < 4:
+                msg.framing_xy = framing_target(camera, body_xyz, result).tolist()
+                msg.framing_valid = True
+            if not msg.valid:
+                msg.reason = "framing only (%d codes)" % count
         except (ValueError, CvBridgeError, cv2.error, tf2_ros.LookupException,
                 tf2_ros.ConnectivityException, tf2_ros.ExtrapolationException) as exc:
             msg.reason = str(exc)[:160]

@@ -30,7 +30,10 @@ class BenchTest(unittest.TestCase):
             "distortion_coefficients": {"data": [0.] * 5},
             "rectification_matrix": {"data": np.eye(3).flatten().tolist()},
             "projection_matrix": {"data": np.column_stack((K, np.zeros(3))).flatten().tolist()}}
-        self.args = ["--calibration", str(self.yaml), "--mount",
+        # The fixture uses the packaged FI01 markers even on a configured FI675 airframe.
+        self.args = ["--board", str(VISION / "config/board.yaml"),
+                     "--config", str(ROOT / "src/inlet_mission/config/mission.yaml"),
+                     "--calibration", str(self.yaml), "--mount",
                      "0.025", "-0.012", "-0.05", "0", "0.70710678", "0", "0.70710678"]
         self.camera = Camera(SIZE, K, [0]*5, "plumb_bob", [0.025, -0.012, -0.05], DOWN)
         self.station = Station(Board.load(VISION / "config/board.yaml"), VISION / "markers")
@@ -69,3 +72,38 @@ class BenchTest(unittest.TestCase):
         self.assertNotEqual(self.tool("check_view.py").returncode, 0)
         del self.config["projection_matrix"]
         self.assertNotEqual(self.tool("check_view.py").returncode, 0)
+
+    def test_all_inspection_tools_use_one_base_vehicle_without_hardware(self):
+        vehicle = self.yaml.parent / "test vehicle"
+        camera = vehicle / "camera"
+        camera.mkdir(parents=True)
+        (camera / "camera.yaml").write_text("width: 1280\nheight: 720\n")
+        (camera / "intrinsics.yaml").write_text(yaml.safe_dump(self.config))
+        (camera / "extrinsics.yaml").write_text(yaml.safe_dump({"mount_xyz_q": [
+            .025, -.012, -.05, 0, .70710678, 0, .70710678]}))
+        image = self.station.render(self.camera, np.array([.09, -.04, -1.0]), .19)
+        self.assertTrue(cv2.imwrite(str(self.photo), image))
+        board = ["--board", str(VISION / "config/board.yaml")]
+        config = ["--config", str(ROOT / "src/inlet_mission/config/mission.yaml")]
+        photo = ["--photo", str(self.photo)]
+        for tool, options, expected in (
+                ("tools/check_view.py", config, "最少可见"),
+                ("tools/check_photo.py", config + photo, "有效码 UDLR"),
+                ("vision_bench.py", ["--level", "--headless", *photo], "LEVEL   F +")):
+            with self.subTest(tool=tool):
+                result = subprocess.run([sys.executable, str(ROOT / tool), "--vehicle", str(vehicle),
+                                         *board, *options], cwd="/", text=True, capture_output=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(str(camera / "intrinsics.yaml"), result.stdout)
+                self.assertIn(str(camera / "extrinsics.yaml"), result.stdout)
+                self.assertIn(expected, result.stdout)
+        # A pair can guide the view, but must never inflate the ordinary fix count.
+        pair = self.station.render(self.camera, np.array([.09, -.04, -1.0]), .19, "UL")
+        self.assertTrue(cv2.imwrite(str(self.photo), pair))
+        result = subprocess.run([sys.executable, str(ROOT / "vision_bench.py"), "--vehicle", str(vehicle),
+                                 *board, "--level", "--headless", *photo], cwd="/",
+                                text=True, capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("FRAMING", result.stdout)
+        self.assertIn("NEED UDLR TO LOCK", result.stdout)
+        self.assertIn("有效定位 0.0%", result.stdout)

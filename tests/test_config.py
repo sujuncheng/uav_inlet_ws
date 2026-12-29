@@ -32,6 +32,22 @@ class TestConfig(unittest.TestCase):
                 self.assertIs(settings.sim_auto_start, expected)
                 self.assertFalse(settings.physical_verified)
 
+    def test_older_local_profiles_get_the_same_lock_guards(self):
+        data = read_yaml(SRC / "inlet_mission/config/mission.yaml")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "mission.yaml"
+            for key in ("review_frames", "max_pose_step_m", "max_yaw_step_deg",
+                        "coarse_max_xy_mps", "coarse_timeout_s"):
+                data["approach"].pop(key, None)
+            path.write_text(yaml.safe_dump(data))
+            cfg = Settings.load(path)
+            self.assertEqual(cfg, Settings.load(SRC / "inlet_mission/config/mission.yaml"))
+            self.assertEqual(cfg.approach.review_frames, 2)
+            self.assertAlmostEqual(cfg.approach.max_pose_step_m, .1)
+            self.assertAlmostEqual(cfg.approach.max_yaw_step_deg, 12.)
+            self.assertAlmostEqual(cfg.approach.coarse_max_xy_mps, .06)
+            self.assertAlmostEqual(cfg.approach.coarse_timeout_s, 10.)
+
     def test_broken_controls_rejected(self):
         data = read_yaml(SRC / "inlet_mission/config/mission.yaml")
         with tempfile.TemporaryDirectory() as folder:
@@ -44,8 +60,14 @@ class TestConfig(unittest.TestCase):
                     ("approach", "max_xy_mps", 3.5), ("approach", "max_descent_mps", float("inf")),
                     ("approach", "align_yaw", "yes"), ("approach", "outlet_xy_m", [0., "1"]),
                     ("approach", "max_height_m", 0.3), ("approach", "stable_frames", 1),
+                    ("approach", "review_frames", 1), ("approach", "review_frames", 2.0),
+                    ("approach", "max_pose_step_m", 0), ("approach", "max_pose_step_m", 2.),
+                    ("approach", "max_yaw_step_deg", True), ("approach", "max_yaw_step_deg", 90.),
+                    ("approach", "coarse_max_xy_mps", .3), ("approach", "coarse_timeout_s", -1.),
                     ("approach", "min_codes", 2), ("approach", "min_codess", 3),
                     (None, "sim_auto_start", "false"), (None, "sim_auto_start", 0),
+                    (None, "release_enabled", "false"), (None, "release_enabled", 0),
+                    (None, "release_enabled", None), (None, "release_enable", False),
                     (None, "sim_auto_start", None), (None, "sim_auto_star", False),
                     (None, "physical_verified", "true"), (None, "station", "fi/test")]:
                 with self.subTest(name=name, value=value):
@@ -54,6 +76,17 @@ class TestConfig(unittest.TestCase):
                     path.write_text(yaml.safe_dump(case))
                     with self.assertRaises((TypeError, ValueError)):
                         Settings.load(path)
+
+    def test_release_mode_is_explicit_and_backwards_compatible(self):
+        raw = read_yaml(SRC / "inlet_mission/config/mission.yaml")
+        self.assertIs(raw.pop("release_enabled"), True)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "case.yaml"
+            path.write_text(yaml.safe_dump(raw))
+            self.assertIs(Settings.load(path).release_enabled, True)
+            for enabled in (False, True):
+                path.write_text(yaml.safe_dump(dict(raw, release_enabled=enabled)))
+                self.assertIs(Settings.load(path).release_enabled, enabled)
 
     def test_default_geometry_and_station(self):
         data = read_yaml(SRC / "inlet_vision/config/board.yaml")

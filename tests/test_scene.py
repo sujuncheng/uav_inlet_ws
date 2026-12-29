@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 import cv2
@@ -31,6 +32,10 @@ class CameraSceneTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        # Reference-geometry assertions must not depend on the operator's local setup.
+        local = patch("inlet_vision.config_paths.LOCAL", self.root / "local")
+        local.start()
+        self.addCleanup(local.stop)
 
     def test_separate_textures_and_metric_placements(self):
         for selection in ("UDLR", "ULR", "UD"):

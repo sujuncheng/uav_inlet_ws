@@ -13,9 +13,10 @@ import yaml
 SRC = Path(__file__).resolve().parents[1] / "src"
 BRINGUP, VISION = SRC / "inlet_bringup", SRC / "inlet_vision"
 sys.path[:0] = [str(VISION / "src"), str(SRC / "inlet_mission/src")]
-from inlet_mission.settings import Settings  # noqa: E402
+from inlet_mission.settings import Route, Settings  # noqa: E402
 from inlet_vision.board import Board, DIRECTIONS  # noqa: E402
 from inlet_vision.config import number, read_yaml  # noqa: E402
+from inlet_vision.config_paths import config_path  # noqa: E402
 from inlet_vision.decode import detect  # noqa: E402
 
 
@@ -131,17 +132,28 @@ def station_world(site):
     return root
 
 
-def prepare(run, models, vehicle, visible):
-    cfg = read_yaml(BRINGUP / "config/simulation.yaml")
-    board = Board.load(BRINGUP / "config/board.yaml")
+def prepare(run, models, vehicle, visible, *, edge=False):
+    # A recording may wait for the start signal for a long time. Keep the
+    # scene, ROS parameters, mission and acceptance checks on one snapshot.
+    for name in ("simulation.yaml", "board.yaml", "waypoints.yaml", "mission.yaml"):
+        source = config_path(name, sim=True)
+        print("[SITL] %s <- %s" % (name, source), file=sys.stderr)
+        shutil.copyfile(source, run / name)
+    cfg = read_yaml(run / "simulation.yaml")
+    if edge:
+        # FOV regression. Move the entire stationary cabinet in this snapshot only.
+        # All four labels remain present, some start outside the camera view.
+        cfg["station"]["center_m"][0] -= 0.30
+        (run / "simulation.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf8")
+    board = Board.load(run / "board.yaml")
     camera_model(run, models, vehicle, cfg["camera"])
     label_model(run, board, visible)
     write(station_world(cfg["station"]), run / "station.world")
 
     # Share all guidance and release settings. Only the simulated station ID differs.
-    mission = read_yaml(SRC / "inlet_mission/config/mission.yaml")
-    mission.update(station=board.station, physical_verified=False)
     path = run / "mission.yaml"
+    mission = read_yaml(path)
+    mission.update(station=board.station, physical_verified=False)
     path.write_text(yaml.safe_dump(mission, sort_keys=False), encoding="utf8")
     # Read the exact run snapshot and reject invalid flags before launching the controller.
     return Settings.load(path).sim_auto_start
@@ -153,6 +165,10 @@ if __name__ == "__main__":
     parser.add_argument("models", type=Path)
     parser.add_argument("vehicle")
     parser.add_argument("visible")
+    parser.add_argument("--edge", action="store_true")
     args = parser.parse_args()
-    auto = prepare(args.directory, args.models, args.vehicle, args.visible)
+    auto = prepare(args.directory, args.models, args.vehicle, args.visible, edge=args.edge)
+    # sim_session.sh has sourced the base workspace here. Validate the same
+    # snapshot as the task before starting PX4, including for a manual start.
+    Route.load(args.directory / "waypoints.yaml")
     print("true" if auto else "false")

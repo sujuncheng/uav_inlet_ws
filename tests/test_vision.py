@@ -1,13 +1,15 @@
 import math
+from itertools import combinations
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 import cv2
 import numpy as np
 
 from inlet_vision.board import Board, DIRECTIONS
 from inlet_vision.decode import detect
-from inlet_vision.geometry import Camera, PoseHistory, estimate, rotation
+from inlet_vision.geometry import Camera, PoseHistory, estimate, framing_target, predicted_centers, rotation
 from inlet_vision.synthetic import DOWN, K, SIZE, Station
 
 VISION = Path(__file__).resolve().parents[1] / "src/inlet_vision"
@@ -51,6 +53,23 @@ class VisionTest(unittest.TestCase):
         np.testing.assert_allclose(result.center, center, atol=1e-5)
         self.assertAlmostEqual(result.yaw, -2.34, places=5)
 
+    def test_empty_retry_is_bounded_and_never_combines_two_reads(self):
+        image = np.zeros((60, 80), np.uint8)
+        poly = np.array([[9., 9.], [27., 9.], [27., 27.], [9., 27.]])
+        pair = [(self.board.payload(d), poly) for d in "UD"]
+        with patch("inlet_vision.decode._read", return_value=[]) as read:
+            self.assertEqual(detect(image, self.board), [])
+            self.assertEqual(read.call_count, 1)
+        for first in ([], [(self.board.payload("L"), poly)]):
+            with patch("inlet_vision.decode._read", side_effect=[first, pair]) as read:
+                retry = detect(image, self.board, retry_empty=True)
+                self.assertEqual(read.call_count, 2)
+                self.assertEqual([k for k, _ in retry], [k for k, _ in pair])
+                np.testing.assert_allclose(retry[0][1], poly/1.5)
+        with patch("inlet_vision.decode._read", return_value=pair+pair) as read:
+            self.assertEqual(len(detect(image, self.board, retry_empty=True)), 4)
+            self.assertEqual(read.call_count, 1)  # duplicate ids stay invalid
+
     def test_wrong_duplicate_incomplete_and_damaged(self):
         c = camera()
         image = self.station.render(c, np.zeros(3), 0.0)
@@ -63,6 +82,42 @@ class VisionTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 estimate(self.board, c, bad)
         self.assertEqual(estimate(self.board, c, pairs + [("ignore", [])]).mask, 15)
+
+    def test_all_six_pairs_locate_missing_tags_without_promoting_them(self):
+        c = camera((1.09, -.02, 1.), (.03, -.06, .50), dist=(-.2, .1, .003, -.001, .01))
+        body = np.array([1., -.02, 1.11])
+        center = np.array([1.14, -.06, .03])
+        angle = -2.72
+        labels = {}
+        for i, d in enumerate(DIRECTIONS):
+            xy = np.asarray(self.board.corners(d)) * np.exp(1j*angle)
+            pixels = c.project(center + np.column_stack((xy.real, xy.imag, np.zeros(4))))
+            labels[d] = (self.board.payload(d), np.roll(pixels[::-1], i, axis=0))
+        for visible in combinations(DIRECTIONS, 2):
+            with self.subTest(pair=visible):
+                tags = [labels[k] for k in visible]
+                with self.assertRaises(ValueError):
+                    estimate(self.board, c, tags)
+                fix = estimate(self.board, c, tags, allow_framing=True)
+                self.assertEqual(fix.mask, sum(1 << DIRECTIONS.index(k) for k in visible))
+                np.testing.assert_allclose(fix.center, center, atol=1e-5)
+                self.assertAlmostEqual(fix.yaw, angle, places=5)
+                predictions = predicted_centers(self.board, c, fix)
+                self.assertEqual(set(predictions), set(DIRECTIONS) - set(visible))
+                for d, uv in predictions.items():
+                    xy = self.board.centers[d] * np.exp(1j*angle)
+                    actual = c.project((center + [xy.real, xy.imag, 0.])[None, :])[0]
+                    np.testing.assert_allclose(uv, actual, atol=.02)
+                move = framing_target(c, body, fix) - body[:2]
+                # After translating the camera, the board center must project to its principal point.
+                pixel = c.project((center - [*move, 0.])[None, :])[0]
+                np.testing.assert_allclose(pixel, c.k[:2, 2], atol=.02)
+
+        for invalid in ([labels["U"]], [labels["D"], labels["D"]],
+                        [labels["U"], ("OTHER-R", labels["R"][1])],
+                        [labels["L"], (labels["R"][0], labels["R"][1] + 70.)]):
+            with self.assertRaises(ValueError):
+                estimate(self.board, c, invalid, allow_framing=True)
 
     def test_interpolation_and_calibration(self):
         history = PoseHistory()

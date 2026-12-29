@@ -5,13 +5,14 @@
   <arg name="world"/>
   <arg name="mount"/>
   <arg name="gui" default="false"/>
-  <rosparam command="load" file="$(find inlet_bringup)/config/simulation.yaml" ns="/inlet_sim"/>
+  <arg name="simulation"/>
+  <rosparam command="load" file="$(arg simulation)" ns="/inlet_sim"/>
   <arg name="auto_start" default="false"/>
   <arg name="defer_control" default="false"/>
   <arg name="fault" default="none"/>
   <arg name="visible" default="UDLR"/>
   <arg name="model" default="iris_vision"/>
-  <arg name="board" default="$(find inlet_bringup)/config/board.yaml"/>
+  <arg name="board"/>
   <include file="$(find uav_sim)/launch/sim.launch">
     <arg name="vehicle" value="$(arg model)"/>
     <arg name="world" value="$(arg world)"/>

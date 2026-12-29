@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 VISION = ROOT / "src/inlet_vision"
 sys.path.insert(0, str(VISION / "src"))
 from inlet_vision.board import Board, DIRECTIONS, MODULES, QUIET  # noqa: E402
+from inlet_vision.config_paths import config_path  # noqa: E402
 from inlet_vision.decode import detect  # noqa: E402
 
 
@@ -57,4 +58,4 @@ def validate(folder, board, dpi=150):
 
 if __name__ == "__main__":
     with TemporaryDirectory() as folder:
-        validate(Path(folder), Board.load(VISION / "config/board.yaml"))
+        validate(Path(folder), Board.load(config_path("board.yaml")))
