@@ -9,7 +9,6 @@ class Approach:
     timeout_s: float
     lost_timeout_s: float
     observation_max_age_s: float
-    min_codes: int
     stable_time_s: float
     stable_frames: int
     max_target_shift_m: float
@@ -31,17 +30,19 @@ class Approach:
     align_yaw: bool
     yaw_offset_deg: float
     # Defaults also apply to existing config/local profiles.
-    review_frames: int = 2
     max_pose_step_m: float = 0.10
     max_yaw_step_deg: float = 12.0
     coarse_max_xy_mps: float = 0.06
     coarse_timeout_s: float = 10.0
+    pause_xy_m: float = 0.11
+    track_stable_time_s: float = 0.35
+    track_max_speed_mps: float = 0.12
+    track_timeout_s: float = 40.0
 
     def __post_init__(self):
         for f in fields(self):
             if f.name not in ("outlet_xy_m", "align_yaw", "yaw_offset_deg"):
                 number(getattr(self, f.name), f.name)
-        code_count(self.min_codes)
         number(self.yaw_offset_deg, "yaw_offset_deg", -180, 180, inclusive=True)
         if type(self.align_yaw) is not bool:
             raise ValueError("align_yaw must be boolean")
@@ -51,12 +52,12 @@ class Approach:
             number(val, "outlet_xy_m", -2, 2, inclusive=True)
         if type(self.stable_frames) is not int or not 2 <= self.stable_frames <= 120:
             raise ValueError("stable_frames must be an integer between 2 and 120")
-        if type(self.review_frames) is not int or not 2 <= self.review_frames <= 120:
-            raise ValueError("review_frames must be an integer between 2 and 120")
         if not (self.observation_max_age_s <= 0.5
                 and self.observation_max_age_s < self.lost_timeout_s < self.timeout_s
                 and self.stable_time_s < self.timeout_s
-                and self.final_xy_tolerance_m <= self.xy_tolerance_m < self.capture_radius_m
+                and self.final_xy_tolerance_m <= self.xy_tolerance_m < self.pause_xy_m < self.capture_radius_m
+                and self.track_stable_time_s < self.track_timeout_s
+                and self.track_max_speed_mps <= 0.30
                 and self.xy_gain <= 5 and self.max_xy_mps <= 0.8 and self.max_descent_mps <= 0.4
                 and self.min_height_m < self.handoff_height_m < self.max_height_m
                 and self.max_yaw_rate_deg_s <= 30 and self.max_tilt_deg < 45
@@ -109,7 +110,16 @@ class Settings:
     @classmethod
     def load(cls, path):
         params = read_yaml(path)
-        params["approach"] = Approach(**params["approach"])
+        # Accept previously validated local profiles without treating their
+        # old post-lock visual options as flight-control parameters.
+        approach = params["approach"]
+        if "min_codes" in approach:
+            code_count(approach.pop("min_codes"))
+        if "review_frames" in approach:
+            old = approach.pop("review_frames")
+            if type(old) is not int or not 2 <= old <= 120:
+                raise ValueError("invalid legacy review_frames")
+        params["approach"] = Approach(**approach)
         params["release"] = Release(**params["release"])
         return cls(**params)
 

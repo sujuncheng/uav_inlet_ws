@@ -8,8 +8,8 @@ GROUND, AIR = 1, 2  # mavros_msgs/ExtendedState
 TERMINAL_CTRL = ("LINK_LOST", "RELEASED", "DISARMED", "LAND_FAILED")
 POSITION = ("ROUTE", "VISUAL")
 SWITCH = ("PAUSING", "RESUMING")
-VELOCITY = ("COARSE", "TRACK")
-FLIGHT = POSITION + SWITCH + VELOCITY
+STREAM = {"COARSE": "VEL_CTRL", "TRACK": "POSE_REF"}
+FLIGHT = POSITION + SWITCH + tuple(STREAM)
 INF = float("inf")
 
 
@@ -43,10 +43,9 @@ class Mission:
         self.camera_issue = "未收到 /inlet/observation"
         self.wait_reasons = ()
         self.pending = None
-        self.switch_at = self.vel_at = -INF
-        self.switched = self.velocity_owned = False
-        self.velocity_cmd = STOP
-        self.vel_stamp = 0
+        self.switch_at = self.stream_at = -INF
+        self.switched = self.stream_owned = False
+        self.stream_stamp = 0
         self.start = now
         self.index = 0
         self.goal = self.guide = self.decision = None
@@ -73,21 +72,22 @@ class Mission:
             self.ctrl = value
             if value in TERMINAL_CTRL or (value == "PAUSED" and self.phase not in SWITCH):
                 self.fail("controller " + value)
-            elif self.phase == "WAIT" and value in ("LANDING", "LANDED", "VEL_CTRL", "POSE_CTRL"):
+            elif self.phase == "WAIT" and value in ("LANDING", "LANDED", "VEL_CTRL", "POSE_CTRL", "POSE_REF"):
                 self.fail("controller busy or terminal: " + value)
             elif self.phase in POSITION and value != "POSE_CTRL":
                 if not (value == "HOVER" and self.index == 0 and not self.accepted and not self.guide):
                     self.fail("unexpected controller state: " + value)
-            elif self.phase == "PAUSING" and value not in ("POSE_CTRL", "PAUSED"):
+            elif self.phase == "PAUSING" and value not in (self.pause_from, "PAUSED"):
                 self.fail("pause interrupted")
             elif self.phase == "RESUMING" and value not in ("PAUSED", "HOVER"):
                 self.fail("resume interrupted")
-            elif self.phase in VELOCITY:
-                if value == "VEL_CTRL":
-                    self.velocity_owned = True
-                elif value != "HOVER" or self.velocity_owned:
-                    self.fail("lost velocity authority")
-            elif self.phase == "LANDING" and value not in ("POSE_CTRL", "VEL_CTRL", "LANDING", "LANDED"):
+            elif self.phase in STREAM:
+                if value == STREAM[self.phase]:
+                    self.stream_owned = True
+                elif value != "HOVER" or self.stream_owned:
+                    self.fail("lost control of " + STREAM[self.phase] + ": " + value)
+            elif self.phase == "LANDING" and value not in (
+                    "POSE_CTRL" if self.emergency else "POSE_REF", "LANDING", "LANDED"):
                 self.fail("interrupted landing: " + value)
             elif self.phase == "DELAY" and value != "LANDED":
                 self.fail("lost LANDED during delay")
@@ -151,13 +151,12 @@ class Mission:
 
     def position(self, pose, stamp, ros, now):
         if all(map(math.isfinite, pose)) and self._sample("pose", stamp, ros, now, 0.5):
-            if self.phase in SWITCH + VELOCITY:
+            if self.phase in SWITCH + tuple(STREAM):
                 # PoseStamped has no estimator reset counter. Check every adjacent pair,
                 # including changes between two control ticks and during mode handover.
                 p = self.cfg.approach
                 if (distance(pose[:3], self.pose[:3]) > p.max_pose_step_m
                         or abs(wrap(pose[3] - self.pose[3])) > math.radians(p.max_yaw_step_deg)):
-                    self.velocity_cmd = STOP
                     reason = "map pose jump after target lock" if self.guide.lock else "map pose jump during framing"
                     self.guide.lock = None
                     return self.fail(reason)
@@ -187,6 +186,9 @@ class Mission:
             self.speed = speed
 
     def observation(self, station, camera_ready, fix, stamp, ros, now, reason=""):
+        # No post-lock observations can alter the target or the descent state.
+        if self.phase not in ("WAIT", "VISUAL", "COARSE"):
+            return
         valid = (station == self.cfg.station and camera_ready
                  and self._sample("image", stamp, ros, now, self.cfg.approach.observation_max_age_s))
         self.camera_ready = valid
@@ -203,13 +205,6 @@ class Mission:
             self.pending = fix if valid else None
             if self.pending is None or self.pending.mask == 15:
                 self.guide.hints.clear()
-        elif self.phase == "TRACK":
-            # Consume every review under the adapter lock, including conflicts that
-            # would otherwise be overwritten by a second frame before the next tick.
-            if station != self.cfg.station or not camera_ready:
-                self.guide.suspend("wrong station or camera unavailable")
-            else:
-                self.guide.review(fix if valid else None, ros, now)
 
     def switch_response(self, phase, ok, now):
         if self.phase == phase and self.phase in SWITCH:
@@ -263,7 +258,7 @@ class Mission:
                 return self.fail(reason)
         if self.phase in SWITCH:
             return self._handover(now, ros_ns, ros)
-        if self.phase in VELOCITY:
+        if self.phase in STREAM:
             return self._track(now, ros_ns, ros)
         elapsed = now - self.sent
         if not self.accepted:
@@ -297,6 +292,7 @@ class Mission:
             if decision:
                 if decision.action == "ACQUIRED":
                     self.decision = decision
+                self.pause_from = self.ctrl
                 self.phase, self.switch_at, self.switched = "PAUSING", now, False
                 return Command("HOVER")
         if now - self.heartbeat_at >= 0.09:
@@ -314,7 +310,7 @@ class Mission:
             return Command("RESUME")
         if self.phase == "RESUMING" and self.ctrl == "HOVER" and self.ready:
             self.phase = "TRACK" if self.guide.lock else "COARSE"
-            self.switch_at = now
+            self.switch_at, self.stream_owned, self.stream_at = now, False, -INF
             self.guide.hints.clear()
             self.guide.last_sample = ros
             self.pending = None
@@ -323,30 +319,36 @@ class Mission:
     def _track(self, now, ros_ns, ros):
         if self.landed_state != AIR:
             return self.fail("airborne state lost during approach")
-        if not self.velocity_owned and now - self.switch_at >= 0.75:
-            return self.fail("velocity control not acknowledged")
+        if not self.stream_owned and now - self.switch_at >= 0.75:
+            return self.fail("controller did not accept " + STREAM[self.phase])
         nav = Nav(*self.pose, self.speed)
         fresh = all(self._fresh(k, now, ros, 0.25) for k in ("pose", "velocity"))
-        if not self.velocity_owned:
-            self.velocity_cmd = STOP
-        elif self.phase == "COARSE":
-            fix, self.pending = self.pending, None
-            self.decision = self.guide.seek(fix, nav, fresh, ros, now)
-            self.velocity_cmd = self.decision.velocity if self.decision else STOP
-            if self.guide.lock:
-                # Already own cmd_vel. Stop centering, then await fresh reviews.
-                self.phase = "TRACK"
-                self.guide.last_sample = ros
+        if self.phase == "COARSE":
+            kind, payload = "VELOCITY", STOP
+            if self.stream_owned:
+                fix, self.pending = self.pending, None
+                self.decision = self.guide.seek(fix, nav, fresh, ros, now)
+                if self.guide.lock:
+                    # Explicitly cancel velocity control before opening a position stream.
+                    self.pause_from = self.ctrl
+                    self.phase, self.switch_at, self.switched = "PAUSING", now, False
+                    return Command("HOVER")
+                if self.decision:
+                    payload = self.decision.velocity
         else:
-            if not fresh:
-                self.guide.suspend("waiting for fresh navigation")
-            self.decision = self.guide.track(nav, self.stamps["pose"], ros, now)
-            self.velocity_cmd = self.decision.velocity
-            if self.decision.action == "LAND":
-                return self._land(now, ros)
-        if now - self.vel_at >= 0.045 and ros_ns > self.vel_stamp:
-            self.vel_at, self.vel_stamp = now, ros_ns
-            return Command("VELOCITY", (ros_ns, self.velocity_cmd))
+            kind = "REFERENCE"
+            if not self.stream_owned:
+                if not fresh or not self.guide.safe_to_start(nav):
+                    return self.fail("invalid navigation at position handover")
+                payload = self.guide.start_reference(nav, self.stamps["pose"])
+            else:
+                self.decision = self.guide.track(nav, self.stamps["pose"], fresh=fresh)
+                if self.decision.action == "LAND":
+                    return self._land(now, ros)
+                payload = self.decision.reference
+        if now - self.stream_at >= 0.045 and ros_ns > self.stream_stamp:
+            self.stream_at, self.stream_stamp = now, ros_ns
+            return Command(kind, (ros_ns, payload))
 
     def _landing(self, now, servo_ready):
         if now - self.land_at >= self.route.landing:

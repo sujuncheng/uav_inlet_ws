@@ -14,7 +14,7 @@ from gazebo_msgs.msg import ModelState, ModelStates
 from gazebo_msgs.srv import DeleteModel, SetModelState
 import message_filters
 from geometry_msgs.msg import PoseStamped, TwistStamped
-from mavros_msgs.msg import ExtendedState, State
+from mavros_msgs.msg import ExtendedState, PositionTarget, State
 import numpy as np
 import rospy
 from sensor_msgs.msg import CameraInfo, Image
@@ -36,7 +36,11 @@ class Fixture:
         self.trace = self.output.with_name("tracking.csv").open("w", newline="", buffering=1)
         self.commands_file = self.output.with_name("velocity.csv").open("w", newline="", buffering=1)
         self.motion = csv.writer(self.commands_file)
-        self.motion.writerow(("stamp", "vx", "vy", "vz", "yaw_rate", "phase"))
+        self.motion.writerow(("stamp", "vx", "vy", "vz", "yaw_rate", "phase", "vision_connected"))
+        self.references = csv.writer(self.output.with_name("position.csv").open("w", newline="", buffering=1))
+        self.references.writerow(("stamp", "x", "y", "z", "yaw", "phase", "vision_connected", "px", "py", "pz"))
+        self.targets = csv.writer(self.output.with_name("setpoints.csv").open("w", newline="", buffering=1))
+        self.targets.writerow(("stamp", "state", "mask", "x", "y", "z", "yaw", "yaw_rate"))
         self.rows = csv.writer(self.trace)
         self.rows.writerow(("stamp", "phase", "valid", "reason", "mask", "rms", "cx", "cy", "cz",
                             "yaw_deg", "px", "py", "pz", "true_x", "true_y", "true_z"))
@@ -55,12 +59,15 @@ class Fixture:
         self.commands = 0
         self.goals, self.reached = [], set()
         self.velocity_commands = self.descent_commands = 0
-        self.first_velocity_after = None
+        self.first_velocity_after = self.first_reference_after = None
+        self.reference_count = 0
+        self.previous_z = None
         self.phase = ""
         self.visual_after = None
         self.frames = self.good_frames = 0
         self.saved = {}
         self.camera = {}
+        self.hidden_at = None
         self.rgb = message_filters.Subscriber("/iris/camera/rgb/image_raw", Image, queue_size=2,
                                                buff_size=2**24)
         self.info = message_filters.Subscriber("/iris/camera/rgb/camera_info", CameraInfo, queue_size=5)
@@ -69,6 +76,7 @@ class Fixture:
         self.fix = message_filters.Subscriber("/inlet/observation", InletObservation, queue_size=5)
         self.sync = message_filters.TimeSynchronizer([self.rgb, self.info, self.annotated, self.fix], 8)
         self.sync.registerCallback(self.capture)
+        self.rgb.registerCallback(self.after_lock)
         # In landing-only runs keep a passive command counter but provide no ACK source.
         self.ack = (rospy.Publisher("/inlet_sim/servo/ack", Int32, queue_size=1)
                     if self.release_enabled else None)
@@ -80,6 +88,8 @@ class Fixture:
             rospy.Subscriber("/mavros/extended_state", ExtendedState, self.extended, queue_size=5),
             rospy.Subscriber("/uav_ctrl/state", String, self.ctrl, queue_size=5),
             rospy.Subscriber("/uav_ctrl/cmd_vel", TwistStamped, self.velocity, queue_size=10),
+            rospy.Subscriber("/uav_ctrl/cmd_pose_ref", PoseStamped, self.reference, queue_size=10),
+            rospy.Subscriber("/mavros/setpoint_raw/local", PositionTarget, self.setpoint, queue_size=10),
             rospy.Subscriber("/uav_ctrl/cmd_pose", PoseStamped, self.goal, queue_size=10),
             rospy.Subscriber("/uav_ctrl/reached_stamp", Time, self.reach, queue_size=10),
             rospy.Subscriber("/inlet/phase", String, self.phase_change, queue_size=5),
@@ -102,20 +112,13 @@ class Fixture:
                                width=width, height=height, K=list(info.K), D=list(info.D),
                                image=self.rgb.sub.resolved_name, info=self.info.sub.resolved_name)
             self.output.with_name("camera.json").write_text(json.dumps(self.camera, indent=2))
-        if obs.valid and self.phase in ("VISUAL", "COARSE", "TRACK"):
+        if obs.valid and obs.marker_mask == 15 and self.phase in ("VISUAL", "COARSE"):
             self.good_frames += 1
         if self.phase in ("VISUAL", "COARSE"):
             if obs.framing_valid:
                 key = "framing"
             else:
                 key = "acquired" if obs.valid else "search"
-        elif self.phase == "TRACK" and self.descent_commands:
-            if not obs.valid:
-                key = "loss"
-            elif self.local[2] - obs.center.z < 0.73:
-                key = "low"
-            else:
-                key = "descending"
         elif self.phase == "ROUTE" and obs.valid:
             key = "route"
         else:
@@ -133,13 +136,34 @@ class Fixture:
         self.output.with_name(key+".json").write_text(json.dumps(meta, indent=2))
         self.saved[key] = score
 
-    @staticmethod
-    def remove_labels():
+    def after_lock(self, raw):
+        # Only archive the independent Gazebo RGB stream. No decoder is running
+        # after TRACK and the fixture never provides a target to the controller.
+        if (self.phase != "TRACK" or not self.descent_commands or self.model is None
+                or raw._connection_header["callerid"] != "/gazebo"):
+            return
+        stamp = raw.header.stamp.to_sec()
+        height = float(self.model[1][2] - self.center[2])
+        key = "low" if height < .73 else "descending"
+        hidden = self.hidden_at
+        if hidden is not None and stamp > hidden + .035 and "loss" not in self.saved:
+            key = "loss"
+        if key in self.saved:
+            return
+        pixels = self.bridge.imgmsg_to_cv2(raw, "bgr8")
+        if not cv2.imwrite(str(self.output.with_name(key+"_raw.png")), pixels):
+            raise OSError("Cannot save raw descent frame")
+        meta = dict(stamp_ns=raw.header.stamp.to_nsec(), phase=self.phase, height=height, source="/gazebo")
+        self.output.with_name(key+".json").write_text(json.dumps(meta, indent=2))
+        self.saved[key] = 1
+
+    def remove_labels(self):
         # Fault injection removes only the visual tiles, leaving physics and the live camera untouched.
         response = rospy.ServiceProxy("/gazebo/delete_model", DeleteModel)("inlet_labels")
         if not response.success:
             rospy.logerr("Label removal failed: %s", response.status_message)
         else:
+            self.hidden_at = rospy.Time.now().to_sec()
             rospy.logwarn("Gazebo removed inlet_labels")
 
     def blink_labels(self):
@@ -156,8 +180,9 @@ class Fixture:
             if not response.success:
                 rospy.logerr("Label movement failed: %s", response.status_message)
                 return
+            self.hidden_at = rospy.Time.now().to_sec() if offset else None
             if offset:
-                rospy.sleep(.12)
+                rospy.sleep(.20)
         rospy.loginfo("Gazebo restored inlet_labels")
 
     def position(self, msg):
@@ -191,11 +216,29 @@ class Fixture:
 
     def velocity(self, msg):
         v = msg.twist.linear
-        self.motion.writerow((msg.header.stamp.to_sec(), v.x, v.y, v.z, msg.twist.angular.z, self.phase))
+        connected = self.fix.sub.get_num_connections() or self.annotated.sub.get_num_connections()
+        self.motion.writerow((msg.header.stamp.to_sec(), v.x, v.y, v.z, msg.twist.angular.z,
+                              self.phase, int(bool(connected))))
         if not self.velocity_commands:
             self.first_velocity_after = len(self.reached)
         self.velocity_commands += 1
-        if msg.twist.linear.z < 0:
+
+    def setpoint(self, msg):
+        p = msg.position
+        self.targets.writerow((msg.header.stamp.to_sec(), self.controller, msg.type_mask,
+                               p.x, p.y, p.z, msg.yaw, msg.yaw_rate))
+
+    def reference(self, msg):
+        p, q = msg.pose.position, msg.pose.orientation
+        yaw = 2*math.atan2(q.z, q.w) if q.w or q.z else ""
+        connected = self.fix.sub.get_num_connections() or self.annotated.sub.get_num_connections()
+        self.references.writerow((msg.header.stamp.to_sec(), p.x, p.y, p.z, yaw,
+                                  self.phase, int(bool(connected)), *self.local))
+        if not self.reference_count:
+            self.first_reference_after = len(self.reached)
+        self.reference_count += 1
+        prev, self.previous_z = self.previous_z, p.z
+        if yaw == "" and prev is not None and p.z < prev - 1e-6:
             self.descent_commands += 1
             if self.fault == "lost" and self.descent_commands == 1:
                 threading.Thread(target=self.remove_labels, daemon=True).start()
@@ -243,6 +286,7 @@ class Fixture:
         _, pos, r = self.model
         yaw = math.atan2(r[1, 0], r[0, 0])
         result = dict(fault=self.fault, velocity_commands=self.velocity_commands, descent_commands=self.descent_commands,
+                      reference_count=self.reference_count, first_reference_after=self.first_reference_after,
                       first_velocity_after=self.first_velocity_after, commands=self.commands, ground_delay_s=dt, protocol_ok=valid,
                       waypoint_count_at_visual=self.visual_after, goals=[p for _, p in self.goals],
                       reached=len(self.reached), angles_deg=angles, release_enabled=self.release_enabled,

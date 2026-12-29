@@ -4,6 +4,7 @@ import csv
 import json
 import math
 from pathlib import Path
+import re
 import sys
 
 import yaml
@@ -15,6 +16,8 @@ from inlet_vision.config_paths import config_path  # noqa: E402
 def verify_camera(folder, data, config):
     profile = config["camera"]
     cam = data.get("camera", {})
+    frames = (yaml.safe_load((folder / "mission.yaml").read_text())["approach"]["stable_frames"]
+              if folder is not None else 5)
     checks = {
         "PX4 downward camera": data.get("airframe") == "iris_downward_depth_camera",
         "Gazebo RGB": cam.get("source") == cam.get("info_source") == "/gazebo"
@@ -23,7 +26,7 @@ def verify_camera(folder, data, config):
         "calibration": cam.get("frame") == "camera_optical_frame"
                        and cam.get("width") == profile["width"] and cam.get("height") == profile["height"]
                        and all(abs(cam["K"][k] - profile["focal_px"]) < 0.1 for k in (0, 4)),
-        "matched frames": data.get("valid_visual_frames", 0) >= 5 and
+        "matched frames": data.get("valid_visual_frames", 0) >= frames and
                           data.get("synchronized_frames", 0) >= data.get("valid_visual_frames", 0),
     }
     if folder is not None:
@@ -32,17 +35,21 @@ def verify_camera(folder, data, config):
         from inlet_vision.decode import detect
         board = Board.load(config_path("board.yaml", sim=True, snapshot=folder))
         expected = {board.payload(k) for k in data["markers"]}
-        decoded = []
-        for step in ("acquired", "low"):
-            sample = json.loads((folder / (step + ".json")).read_text())
-            raw = cv2.imread(str(folder / (step + "_raw.png")))
-            debug = cv2.imread(str(folder / (step + "_debug.png")))
-            names = {k for k, _ in detect(raw, board, retry_empty=True)}
-            checks[step + " image"] = (raw.shape == debug.shape == (cam["height"], cam["width"], 3)
-                                      and sample["valid"] and sample["stamp_ns"] > 0
-                                      and board.min_codes <= len(names) and names <= expected)
-            decoded.append(names)
-        checks["visible textures"] = set.union(*decoded) == expected
+        sample = json.loads((folder / "acquired.json").read_text())
+        raw = cv2.imread(str(folder / "acquired_raw.png"))
+        debug = cv2.imread(str(folder / "acquired_debug.png"))
+        shape = (cam["height"], cam["width"], 3)
+        checks["acquired image"] = (raw.shape == debug.shape == shape and sample["valid"]
+                                    and sample["stamp_ns"] > 0 and sample["mask"] == 15)
+        checks["visible textures"] = {k for k, _ in detect(raw, board, retry_empty=True)} == expected
+        low = json.loads((folder / "low.json").read_text())
+        checks["raw camera after lock"] = (low["source"] == "/gazebo" and low["phase"] == "TRACK"
+                                            and low["stamp_ns"] > sample["stamp_ns"]
+                                            and cv2.imread(str(folder / "low_raw.png")).shape == shape)
+        if data.get("fault") in ("lost", "blink"):
+            loss = cv2.imread(str(folder / "loss_raw.png"))
+            checks["missing tiles"] = (loss is not None and loss.shape == shape
+                                        and not detect(loss, board, retry_empty=True))
     return checks
 
 
@@ -60,8 +67,9 @@ def verify(path):
     checks = {
         "route": data["goals"][:count] == [w[:3] for w in waypoints],
         "visual gate": data["waypoint_count_at_visual"] == count,
-        "correction": count == data["first_velocity_after"] == data["reached"] == len(data["goals"])
-                      and data["velocity_commands"] > 0 and data["descent_commands"] > 0,
+        "correction": count == data.get("first_reference_after", data["first_velocity_after"]) == data["reached"]
+                      == len(data["goals"]) and data.get("reference_count", data["velocity_commands"]) > 0
+                      and data["descent_commands"] > 0,
         "ground": data["controller"] == "LANDED" and data["ground"] == 1 and data["armed"] is False,
         "platform": data["deck_xyz"] == [x, y, top] and data["board_xyz"] == [x, y, top + lift]
                     and 0.02 < data["base_xyz"][2] - top < 0.10,
@@ -70,7 +78,39 @@ def verify(path):
     if current_run:
         checks["one map lock"] = (log.count("LOCK map=") == 1 and
                                   log.index("phase=VISUAL") < log.index("LOCK map=") < log.index("phase=TRACK"))
-        checks["four-code acquisition"] = json.loads((folder / "acquired.json").read_text())["mask"] == 15
+        with (folder / "velocity.csv").open() as f:
+            motion = list(csv.DictReader(f))
+        with (folder / "position.csv").open() as f:
+            refs = list(csv.DictReader(f))
+        # State and raw setpoint are independent ROS streams. stepLanding()
+        # can publish its hold before the LANDING state callback is delivered.
+        handover = re.search(r", ([0-9.]+)\]: \[inlet\] phase=LANDING", log)
+        with (folder / "setpoints.csv").open() as f:
+            targets = [r for r in csv.DictReader(f) if r["state"] == "POSE_REF"
+                       and float(r["stamp"]) < float(handover.group(1))]
+        first = next(i for i, r in enumerate(refs) if not r["yaw"])
+        descent_refs = refs[first:]
+        descent_targets = [r for r in targets if int(r["mask"]) & 1024]
+        checks["velocity only before lock"] = (all(float(v["vz"]) == float(v["yaw_rate"]) == 0 for v in motion)
+                                                and (not motion or float(motion[-1]["stamp"]) < float(refs[0]["stamp"])))
+        checks["detector exited"] = (all(v["vision_connected"] == "0" for v in descent_refs)
+                                     and "stopping inlet_detector" in (folder / "platform.log").read_text())
+        checks["PX4 position control"] = (len(targets) > 5 and all(int(t["mask"]) & 7 == 0 for t in targets))
+        checks["altitude held for alignment"] = (first > 1 and max(abs(float(v["z"])-float(refs[0]["z"]))
+                                                               for v in refs[:first]) < .01)
+        checks["fixed XY during descent"] = all(math.hypot(float(r["x"])-float(refs[-1]["x"]),
+                                                          float(r["y"])-float(refs[-1]["y"])) < .001
+                                                for r in descent_refs)
+        checks["no yaw commands from descent"] = (
+            all(not v["yaw"] for v in descent_refs) and len(descent_targets) > 4
+            and all(float(v["yaw_rate"]) == 0 and (int(v["mask"]) & 1024)
+                    for v in targets[targets.index(descent_targets[0]):]))
+        checks["descending positions"] = (float(descent_refs[-1]["z"]) < float(descent_refs[0]["z"]) - .02
+                                           and float(descent_targets[-1]["z"]) < float(descent_targets[0]["z"]) - .02)
+        descent = re.search(r"\[inlet\] DESCEND .*?yaw_error=([-+0-9.]+) deg", log)
+        checks["initial heading tolerance"] = (descent is not None and
+                                               abs(float(descent.group(1))) <=
+                                               mission["approach"]["yaw_tolerance_deg"] + .005)
     if data.get("fault") == "edge":
         with (folder / "velocity.csv").open() as f:
             coarse = [r for r in csv.DictReader(f) if r["phase"] == "COARSE"]
@@ -83,20 +123,12 @@ def verify(path):
         checks["bounded XY only"] = (any(float(r["vx"]) < -.001 for r in coarse)
                                      and all(math.hypot(float(r["vx"]), float(r["vy"])) <= cap+1e-6
                                              and float(r["vz"]) == float(r["yaw_rate"]) == 0 for r in coarse))
-    if data.get("fault") == "blink":
-        with (folder / "velocity.csv").open() as f:
-            motion = list(csv.DictReader(f))
-        with (folder / "tracking.csv").open() as f:
-            frames = [r for r in csv.DictReader(f) if r["phase"] == "TRACK"]
-        start = next(float(v["stamp"]) for v in motion if float(v["vz"]) < 0)
-        lost = next(float(r["stamp"]) for r in frames if float(r["stamp"]) > start
-                    and r["valid"] == "0" and r["reason"] == "only 0 code(s)")
-        restored = next(float(r["stamp"]) for r in frames if float(r["stamp"]) > lost and r["valid"] == "1")
-        during = [v for v in motion if lost <= float(v["stamp"]) <= restored]
-        checks["brief real occlusion"] = ((folder / "loss_raw.png").is_file()
-                                          and 0 < restored - lost <= mission["approach"]["observation_max_age_s"])
-        checks["continuous descent"] = (bool(during) and all(float(v["vz"]) < 0 for v in during)
-                                         and log.count("[inlet] DESCEND ") == 1 and "[inlet] HOLD " not in log)
+    if data.get("fault") in ("lost", "blink"):
+        event = "removed" if data["fault"] == "lost" else "restored"
+        checks["Gazebo " + event + " tiles"] = ("Gazebo " + event + " inlet_labels" in
+                                                 (folder / "platform.log").read_text())
+        checks["map descent without vision"] = ("[inlet] DESCEND " in log and "[inlet] HOLD " not in log
+                                                and "phase=LANDING" in log)
     enabled = mission.get("release_enabled", True)
     checks["release mode"] = data.get("release_enabled", True) is enabled
     if enabled:

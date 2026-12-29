@@ -1,4 +1,4 @@
-"""Static landing target, visual cross-checks and bounded map-frame guidance."""
+"""Acquire one static station, then guide solely from map-frame navigation."""
 from collections import deque
 from dataclasses import dataclass
 import math
@@ -38,7 +38,6 @@ class Fix:
 
 
 STOP = (0., 0., 0., 0.)
-CONFLICT = "observation disagrees with locked target"
 
 
 @dataclass(frozen=True)
@@ -49,6 +48,7 @@ class Decision:
     yaw_error: float
     velocity: tuple = STOP  # map vx, vy, vz (m/s), yaw rate (rad/s)
     detail: str = ""
+    reference: tuple = ()  # map x, y, z, yaw (radians), None means no yaw target
 
 
 class Guidance:
@@ -59,14 +59,13 @@ class Guidance:
         self.start_yaw = nav.yaw
         self.last_sample = stamp
         self.last_valid = self.started = now
-        self.lock = None
+        self.lock = self.locked_at = None
+        self.reference = None
         self.samples = []
         self.hints = deque(maxlen=2)
         self.coarse_started = None
-        self.reviews = deque(maxlen=params.review_frames)
-        self.hold_reason = ""
-        self.conflict = None
-        self.new_review = False
+        # Survives a horizontal correction or navigation pause after descent starts.
+        self.descent_started = False
         self._reset_motion()
 
     def _reset_motion(self):
@@ -75,17 +74,14 @@ class Guidance:
         self.nav_count = 0
 
     def check_timeout(self, now):
+        if self.lock is not None:
+            return "position approach timeout" if now-self.locked_at >= self.p.track_timeout_s else ""
         if now - self.started >= self.p.timeout_s:
-            return "visual approach timeout"
-        if (self.lock is None and self.coarse_started is not None
-                and now - self.coarse_started >= self.p.coarse_timeout_s):
+            return "visual acquisition timeout"
+        if self.coarse_started is not None and now - self.coarse_started >= self.p.coarse_timeout_s:
             return "coarse alignment timeout (need stable UDLR)"
         if now - self.last_valid >= self.p.lost_timeout_s:
-            if self.hold_reason == CONFLICT:
-                return "visual target inconsistent with lock"
-            if self.lock is None:
-                return "visual target lost (need stable UDLR before lock)"
-            return "visual target lost"
+            return "visual target lost (need stable UDLR before lock)"
         return ""
 
     def same_target(self, fix, ref):
@@ -114,9 +110,11 @@ class Guidance:
 
     def _errors(self, fix, nav):
         x, y, z = fix.center
-        ox, oy = rotate(self.p.outlet_xy_m, nav.yaw)
-        return (math.hypot(x-nav.x-ox, y-nav.y-oy), nav.z-z,
-                wrap(self._target(fix)[2] - nav.yaw))
+        target_yaw = self._target(fix)[2]
+        # After the first downward Z reference, yaw is telemetry only. The XY
+        # target stays fixed even with a nonzero outlet offset and yaw drift.
+        ox, oy = rotate(self.p.outlet_xy_m, target_yaw if self.descent_started else nav.yaw)
+        return math.hypot(x-nav.x-ox, y-nav.y-oy), nav.z-z, wrap(target_yaw - nav.yaw)
 
     def acquire(self, fix, nav, settled, stamp, now):
         """Require a time-spanning cluster of four-code images after the last waypoint."""
@@ -126,11 +124,14 @@ class Guidance:
         if not settled or nav.speed > p.max_speed_mps or nav.tilt > math.radians(p.max_tilt_deg):
             self.samples.clear()
             return
-        if self.samples and (now-self.last_valid > p.observation_max_age_s
-                             or stamp-self.samples[-1].stamp > p.observation_max_age_s):
+        # Check capture spacing between images, not between an old image and
+        # a control tick. Otherwise decoding time is charged against the gap too.
+        if self.samples and now-self.last_valid > p.observation_max_age_s:
             self.samples.clear()
         if not self._new_sample(fix, stamp, 4) or not self._inside(fix, nav):
             return
+        if self.samples and fix.stamp-self.samples[-1].stamp > p.observation_max_age_s:
+            self.samples.clear()
         if any(not self.same_target(fix, other) for other in self.samples):
             return
         self.samples.append(fix)
@@ -143,7 +144,7 @@ class Guidance:
                          math.fsum(math.cos(s.yaw) for s in self.samples))
         target = Fix(fix.stamp, center, yaw, fix.mask)
         if self._inside(target, nav):
-            self.lock = target
+            self.lock, self.locked_at = target, now
             return Decision("ACQUIRED", *self._errors(target, nav))
 
     def seek(self, fix, nav, settled, stamp, now):
@@ -184,40 +185,20 @@ class Guidance:
         return Decision("CENTER", error, nav.z - self.hints[-1].center[2], 0.,
                         (gain*dx, gain*dy, 0., 0.))
 
-    def suspend(self, reason):
-        """A conflict or an expired review needs new evidence, never a replacement lock."""
-        self.hold_reason = reason
-        self.new_review = False
-        self.reviews.clear()
-        self._reset_motion()
+    def safe_to_start(self, nav):
+        return self.lock is not None and self._inside(self.lock, nav)
 
-    def _fresh(self, stamp, now):
-        last = self.reviews[-1] if self.reviews else self.lock
-        age = self.p.observation_max_age_s
-        return now - self.last_valid <= age and 0 <= stamp - last.stamp <= age
-
-    def review(self, fix, stamp, now):
-        """Ordinary decode misses do not renew or invalidate the previous good measurement."""
-        self.new_review = False
-        if self.lock is None or self.check_timeout(now) or not self._new_sample(fix, stamp, self.p.min_codes):
-            return
-        if not self.same_target(fix, self.lock):
-            self.suspend(CONFLICT)
-            self.conflict = (distance(fix.center, self.lock.center),
-                             math.degrees(wrap(fix.yaw - self.lock.yaw)))
-            return
-        if not self.hold_reason and not self._fresh(stamp, now):
-            self.suspend("visual review expired")
-        if self.reviews and fix.stamp - self.reviews[-1].stamp > self.p.observation_max_age_s:
-            self.reviews.clear()
-        self.reviews.append(fix)
-        self.new_review = True
-        self.last_valid = now
-        if len(self.reviews) >= self.p.review_frames:
-            self.hold_reason = ""
+    def start_reference(self, nav, pose_stamp):
+        """Initialize from the measured hover after the controller handover."""
+        if self.lock is None:
+            raise RuntimeError("tracking without a station lock")
+        if self.reference is None:
+            self.reference = (nav.x, nav.y, nav.z, nav.yaw)
+        self.ref_stamp = pose_stamp
+        return self.reference
 
     def _stable(self, stage, pose_stamp):
-        # Count actual navigation updates, never loop iterations or repeated image stamps.
+        # Count distinct pose samples, never control-loop ticks.
         if self.stage != stage:
             self.stage, self.first_pose, self.last_pose = stage, pose_stamp, pose_stamp
             self.nav_count = 1
@@ -225,59 +206,80 @@ class Guidance:
             self.nav_count += 1
             self.last_pose = pose_stamp
         return (self.nav_count >= self.p.stable_frames
-                and pose_stamp - self.first_pose >= self.p.stable_time_s)
+                and pose_stamp - self.first_pose >= self.p.track_stable_time_s)
 
-    def _confirmed(self, nav, tolerance):
-        if len(self.reviews) < self.p.review_frames:
-            return False
-        for fix in self.reviews:
-            error, _, yaw_error = self._errors(fix, nav)
-            if (not self._inside(fix, nav) or error > tolerance
-                    or abs(yaw_error) > math.radians(self.p.yaw_tolerance_deg)):
-                return False
-        return True
-
-    def track(self, nav, pose_stamp, stamp, now):
-        """Recompute commands against the frozen map target even between images."""
-        if self.lock is None:
-            raise RuntimeError("tracking without a station lock")
+    def track(self, nav, pose_stamp, *, fresh):
+        """Advance a bounded map position, keeping the locked target fixed."""
+        if self.reference is None:
+            self.start_reference(nav, pose_stamp)
         p = self.p
-        new_review, self.new_review = self.new_review, False
         error, height, yaw_error = self._errors(self.lock, nav)
-        if not self._inside(self.lock, nav):
-            self.suspend("outside approach envelope")
-        elif not self.hold_reason and not self._fresh(stamp, now):
-            self.suspend("visual review expired")
-        if self.hold_reason:
-            return Decision("HOLD", error, height, yaw_error, STOP, self.hold_reason)
-
-        x, y, _ = self._target(self.lock)
-        dx, dy = x-nav.x, y-nav.y
-        gain = min(p.xy_gain, p.max_xy_mps / max(1e-9, math.hypot(dx, dy)))
-        limit = math.radians(p.max_yaw_rate_deg_s)
-        yaw_rate = max(-limit, min(limit, 1.6*yaw_error))
-        action, vz = "ALIGN", 0.0
-        slow = nav.speed <= p.max_speed_mps
-        # Finish the descent inside the handoff band. A small height rebound
-        # must not switch a stationary aircraft straight back into ALIGN.
-        stop_above = 0.010 if self.descending else 0.025
-        if error > p.xy_tolerance_m or abs(yaw_error) > math.radians(p.yaw_tolerance_deg):
+        dt = min(.10, max(0., pose_stamp - self.ref_stamp))
+        self.ref_stamp = pose_stamp
+        if not fresh or not self._inside(self.lock, nav):
             self._reset_motion()
-        elif height > p.handoff_height_m + stop_above:
-            if self.descending or (slow and self._stable("DESCEND", pose_stamp) and new_review
-                                   and self._confirmed(nav, p.xy_tolerance_m)):
-                self.descending = True
-                action = "DESCEND"
-                vz = -min(p.max_descent_mps, 1.2*(height - p.handoff_height_m))
+            reason = "waiting for fresh navigation" if not fresh else "outside approach envelope"
+            self.reference = (nav.x, nav.y, nav.z, None if self.descent_started else nav.yaw)
+            return Decision("HOLD", error, height, yaw_error, detail=reason, reference=self.reference)
+
+        tx, ty, target_yaw = self._target(self.lock)
+        x, y, z, yaw = self.reference
+        dx, dy = tx-x, ty-y
+        remaining = math.hypot(dx, dy)
+        ratio = min(1., p.max_xy_mps*dt/max(remaining, 1e-9))
+        x, y = x+ratio*dx, y+ratio*dy
+        if not self.descent_started:
+            limit = math.radians(p.max_yaw_rate_deg_s)*dt
+            yaw = wrap(yaw + max(-limit, min(limit, wrap(target_yaw-yaw))))
+        yaw_ok = self.descent_started or abs(yaw_error) <= math.radians(p.yaw_tolerance_deg)
+        slow = nav.speed <= p.track_max_speed_mps
+        # A small rebound near the start threshold must not cancel descent.
+        # On a real excursion brake at measured Z, not at a lower, leading setpoint.
+        if self.descending and error > p.pause_xy_m:
+            self._reset_motion()
+            z = nav.z
+        floor = self.lock.center[2] + p.handoff_height_m
+        action, detail = "ALIGN", ""
+        if not self.descending:
+            if error > p.xy_tolerance_m:
+                detail = "xy"
+            elif not yaw_ok:
+                detail = "yaw"
             elif not slow:
+                detail = "speed"
+            elif remaining > p.max_xy_mps*dt + 1e-6:
+                detail = "position reference"
+            if detail:
                 self._reset_motion()
-        else:
-            self.descending = False
-            action = "SETTLE"
-            if not slow or error > p.final_xy_tolerance_m:
-                self._reset_motion()
-            elif (self._stable("LAND", pose_stamp) and new_review
-                  and self._confirmed(nav, p.final_xy_tolerance_m)
-                  and self.reviews[0].stamp >= self.first_pose):
-                return Decision("LAND", error, height, yaw_error)
-        return Decision(action, error, height, yaw_error, (gain*dx, gain*dy, vz, yaw_rate))
+            elif self._stable("DESCEND", pose_stamp):
+                self.descending = True
+            else:
+                detail = "stabilizing"
+
+        if self.descending:
+            # Do not integrate elapsed pauses, or move more than 15 cm ahead
+            # of a lagging vehicle. An already low start never requests a climb.
+            if z > floor:
+                z = min(z, max(floor, z-p.max_descent_mps*dt, nav.z-.15))
+                self.descent_started = True
+                yaw = None
+            if z > floor + 1e-6 or height > p.handoff_height_m + .05:
+                # A rebound must break a previous run of stable LAND samples.
+                self.stage, self.nav_count = None, 0
+                action = "DESCEND"
+            else:
+                action = "SETTLE"
+                if error > p.final_xy_tolerance_m:
+                    detail = "final xy"
+                elif not slow:
+                    detail = "speed"
+                elif not yaw_ok:
+                    detail = "yaw"
+                if detail:
+                    self.stage, self.nav_count = None, 0
+                elif self._stable("LAND", pose_stamp):
+                    action = "LAND"
+                else:
+                    detail = "stabilizing"
+        self.reference = (x, y, z, yaw)
+        return Decision(action, error, height, yaw_error, detail=detail, reference=self.reference)

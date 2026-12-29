@@ -36,13 +36,16 @@ class TestConfig(unittest.TestCase):
         data = read_yaml(SRC / "inlet_mission/config/mission.yaml")
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "mission.yaml"
-            for key in ("review_frames", "max_pose_step_m", "max_yaw_step_deg",
-                        "coarse_max_xy_mps", "coarse_timeout_s"):
+            data["approach"].update(min_codes=3, review_frames=2)
+            for key in ("max_pose_step_m", "max_yaw_step_deg",
+                        "coarse_max_xy_mps", "coarse_timeout_s", "pause_xy_m",
+                        "track_max_speed_mps", "track_stable_time_s", "track_timeout_s"):
                 data["approach"].pop(key, None)
             path.write_text(yaml.safe_dump(data))
             cfg = Settings.load(path)
             self.assertEqual(cfg, Settings.load(SRC / "inlet_mission/config/mission.yaml"))
-            self.assertEqual(cfg.approach.review_frames, 2)
+            self.assertFalse(hasattr(cfg.approach, "review_frames"))
+            self.assertFalse(hasattr(cfg.approach, "min_codes"))
             self.assertAlmostEqual(cfg.approach.max_pose_step_m, .1)
             self.assertAlmostEqual(cfg.approach.max_yaw_step_deg, 12.)
             self.assertAlmostEqual(cfg.approach.coarse_max_xy_mps, .06)
@@ -57,6 +60,9 @@ class TestConfig(unittest.TestCase):
                     ("release", "angles_deg", [85, 185, 0]), ("release", "angles_deg", [145, 90., 90]),
                     ("release", "ack_timeout_s", 0), ("release", "post_disarm_delay_s", -1),
                     ("release", "post_disarm_delay_s", float("nan")), ("release", "capture_radius_m", 0.01),
+                    ("approach", "pause_xy_m", .079), ("approach", "pause_xy_m", .39),
+                    ("approach", "track_max_speed_mps", -1.), ("approach", "track_max_speed_mps", .31),
+                    ("approach", "track_timeout_s", .1), ("approach", "track_stable_time_s", 0.),
                     ("approach", "max_xy_mps", 3.5), ("approach", "max_descent_mps", float("inf")),
                     ("approach", "align_yaw", "yes"), ("approach", "outlet_xy_m", [0., "1"]),
                     ("approach", "max_height_m", 0.3), ("approach", "stable_frames", 1),

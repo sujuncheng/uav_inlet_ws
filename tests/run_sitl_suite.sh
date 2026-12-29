@@ -12,8 +12,7 @@ run_case() {
     INLET_SIM_MODEL="$vehicle" INLET_SIM_FAULT="$fault" bash start_sim.sh --visible "$visible" \
         >"$suite/$name.log" 2>&1 || rc=$?
     run="$(sed -n '1s/^\[SITL\] //p' "$suite/$name.log")"
-    if [[ "$name" == "two" || "$name" == "three" || "$fault" == "lost" || "$fault" == "no_ack" ||
-          ("$name" == "gps" && "$rc" == 1) ]]; then
+    if [[ "$name" == "two" || "$name" == "three" || "$fault" == "no_ack" ]]; then
         if [[ "$rc" != 1 ]] || ! python3 tests/check_rejection.py "$run" "$name"; then
             tail -30 "$suite/$name.log"; exit 1;
         fi

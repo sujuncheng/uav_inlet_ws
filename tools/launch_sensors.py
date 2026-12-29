@@ -52,6 +52,9 @@ def launch_args(args):
         raise ValueError("无效的相机话题或坐标系")
     if image.lstrip("/") == info.lstrip("/") or len({"base_link", link, optical}) != 3:
         raise ValueError("相机话题或坐标系重名")
+    vision = [f"board:={board}", f"image:={image}", f"info:={info}", f"optical_frame:={optical}"]
+    if args.vision_only:
+        return ["roslaunch", "inlet_bringup", "vision.launch", *vision]
     if type(settings.get("servo")) is not bool:
         raise ValueError("servo 必须为布尔值")
     servo = settings["servo"] if args.servo is None else args.servo
@@ -60,8 +63,7 @@ def launch_args(args):
         raise ValueError("启用舵机前请填写实测 port 和 baud")
     vehicle = Path(cfg["config_file"]).parent.parent
     command = ["roslaunch", "inlet_bringup", "physical_sensors.launch", f"vehicle:={vehicle}",
-               f"board:={board}", f"image:={image}", f"info:={info}", f"optical_frame:={optical}",
-               "servo:=" + str(servo).lower()]
+               *vision, "servo:=" + str(servo).lower()]
     if servo:
         command.extend(["port:=" + settings["port"], "baud:=" + str(settings["baud"])])
     return command
@@ -70,7 +72,9 @@ def launch_args(args):
 def main():
     parser = argparse.ArgumentParser(description="从底座机体档案启动相机、四码识别和可选舵机。")
     parser.add_argument("--vehicle", help="底座机体目录，绝对路径或相对 UAV_BASE_WS 的路径")
-    parser.add_argument("--camera-only", action="store_true", help="只采集原图，不用内外参、定位和舵机")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--camera-only", action="store_true", help="只采集原图，不用内外参、定位和舵机")
+    mode.add_argument("--vision-only", action="store_true", help="相机已在运行时仅重启四码识别")
     parser.add_argument("--size", nargs=2, type=int, metavar=("WIDTH", "HEIGHT"),
                         help="仅 --camera-only 可覆盖底座的分辨率")
     parser.add_argument("--sensors", type=Path)
@@ -81,6 +85,8 @@ def main():
     group.add_argument("--no-servo", dest="servo", action="store_false")
     parser.set_defaults(servo=None)
     args = parser.parse_args()
+    if args.vision_only and args.servo is not None:
+        parser.error("--vision-only 独立于舵机，不能指定 --servo 或 --no-servo")
     if args.camera_only and (args.servo or args.board):
         parser.error("--camera-only 不能与 --servo 或 --board 同用")
     if args.size and not args.camera_only:

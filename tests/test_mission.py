@@ -31,7 +31,7 @@ class Rig:
         m = self.m
         if self.ctrl == "AUTO":
             self.ctrl = "POSE_CTRL"
-        flight = self.ctrl in ("HOVER", "POSE_CTRL", "VEL_CTRL")
+        flight = self.ctrl in ("HOVER", "POSE_CTRL", "VEL_CTRL", "POSE_REF")
         if "ctrl" not in skip:
             m.controller("state", self.ctrl, now)
             m.controller("ready", flight, now)
@@ -64,6 +64,8 @@ class Rig:
                 m.switch_response(m.phase, True, now)
             elif cmd.kind == "VELOCITY":
                 self.ctrl = "VEL_CTRL"
+            elif cmd.kind == "REFERENCE":
+                self.ctrl = "POSE_REF"
             elif cmd.kind == "LAND":
                 self.ctrl = "LANDING"
         return cmd
@@ -88,7 +90,7 @@ class Rig:
         self.to_visual()
         for _ in range(25):
             self.step()
-            if self.m.phase == "TRACK" and self.m.velocity_owned:
+            if self.m.phase == "TRACK" and self.m.stream_owned:
                 return
         raise AssertionError((self.m.phase, self.m.reason))
 
@@ -117,7 +119,8 @@ class TestMission(unittest.TestCase):
                 r = Rig(replace(CFG, release_enabled=False), count=3, servo=connected)
                 r.to_request()
                 self.assertEqual(r.cmds.count("POSE"), 3)
-                self.assertIn("VELOCITY", r.cmds)
+                self.assertIn("REFERENCE", r.cmds)
+                self.assertNotIn("VELOCITY", r.cmds)
                 r.m.land_response(True, r.t)
                 r.ctrl = "LANDED"
                 r.pose = (0., 0., 0.05, 0., 0.)
@@ -299,7 +302,7 @@ class TestMission(unittest.TestCase):
 
     def test_cancel_reject_takeover_and_old_receipts(self):
         for reason in ("cancelled", "rejected", "RELEASED", "LINK_LOST", "PAUSED",
-                       "DISARMED", "LAND_FAILED", "LANDING", "LANDED", "VEL_CTRL"):
+                       "DISARMED", "LAND_FAILED", "LANDING", "LANDED", "VEL_CTRL", "POSE_REF"):
             with self.subTest(reason=reason):
                 r = Rig()
                 cmd = r.step()
@@ -365,60 +368,111 @@ class TestMission(unittest.TestCase):
                     self.assertNotIn("VELOCITY", r.cmds)
                     self.assertNotIn("LAND", r.cmds)
 
-    def test_short_miss_does_not_reset_descent_but_loss_stops_and_fails(self):
-        r = Rig()
-        r.pose = (0., 0., 1., 0., 0.)
-        for _ in range(30):
-            cmd = r.step()
-            if cmd and cmd.kind == "VELOCITY" and cmd.data[1][2] < 0:
-                break
-        self.assertLess(cmd.data[1][2], 0.)
-        r.mask = 3
-        self.assertLess(r.step().data[1][2], 0.)  # recent good review is still fresh
-        r.mask = 15
-        self.assertLess(r.step().data[1][2], 0.)
-        for _ in range(3):
-            self.assertLess(r.step(camera=False).data[1][2], 0.)
-        self.assertEqual(r.step(camera=False).data[1], (0., 0., 0., 0.))
-        self.assertEqual(r.m.decision.action, "HOLD")
-        for _ in range(36):
-            r.step(camera=False)
-        self.assertEqual(r.m.phase, "FAILED")
-        self.assertEqual(r.m.reason, "visual target lost")
-        self.assertEqual(r.cmds.count("RESUME"), 1)
-        self.assertNotIn("LAND", r.cmds)
-
-    def test_interleaved_misses_and_three_code_reviews_during_motion(self):
-        # Integrate commanded velocities at 20 Hz. Every 12th image is unusable,
-        # so a controller requiring 0.65 s of uninterrupted images cannot descend.
+    def test_detector_exit_from_lock_through_descent_and_landing(self):
         r = Rig(replace(CFG, release_enabled=False), count=3, servo=False)
-        r.pose = (1.5, 2., 1., 0., 0.)
-        r.center = (1.54, 1.97, -.16)
+        r.pose = (0., 0., 1., 0., 0.)
         r.to_visual()
-        lock = None
-        speed = 0.
-        actions = []
-        for k in range(300):
-            r.mask = 0 if k % 12 == 0 else (13 if lock else 15)
-            cmd = r.step(dt=.05, speed=speed)
+        for _ in range(15):
+            r.step()
+            if r.m.guide.lock:
+                break
+        self.assertEqual(r.m.phase, "PAUSING")
+        locked = r.m.guide.lock
+        for _ in range(50):  # longer than lost_timeout_s without a single image
+            cmd = r.step(camera=False)
+        self.assertIs(r.m.guide.lock, locked)
+        self.assertEqual(r.m.decision.action, "DESCEND")
+        self.assertEqual(cmd.kind, "REFERENCE")
+        self.assertAlmostEqual(cmd.data[1][2], .85)  # Lead limited while vehicle lags
+        for i in range(1, 8):
+            r.pose = (0., 0., 1.-.054*i, math.radians(1.4*i), 0.)
+            cmd = r.step(camera=False)
+            self.assertIsNone(cmd.data[1][3])
+        for _ in range(30):
+            r.step(camera=False)
             if r.m.phase == "LANDING":
                 break
-            if r.m.phase != "TRACK":
-                continue
-            if lock is None:
-                lock = r.m.guide.lock
-            self.assertIs(r.m.guide.lock, lock)
-            actions.append(r.m.decision.action)
-            if cmd and cmd.kind == "VELOCITY":
-                v = cmd.data[1]
-                speed = math.hypot(*v[:3])
-                r.pose = tuple(x+.05*dx for x, dx in zip(r.pose[:4], v)) + (0.,)
-        self.assertEqual(r.m.phase, "LANDING", r.m.reason)
-        self.assertEqual(r.cmds.count("POSE"), 3)
+        self.assertEqual(r.m.phase, "LANDING")
         self.assertEqual(r.cmds.count("LAND"), 1)
-        self.assertNotIn("HOLD", actions)
-        self.assertNotIn("ALIGN", actions[actions.index("DESCEND"):])
-        self.assertLess(r.m.decision.error, CFG.approach.final_xy_tolerance_m)
+        r.m.land_response(True, r.t)
+        r.ctrl, r.ground, r.armed = "LANDED", GROUND, False
+        r.step(camera=False)
+        self.assertEqual(r.m.phase, "COMPLETE")
+        self.assertNotIn("RELEASE", r.cmds)
+
+    def test_logged_flights_with_feedback_oscillation_land_once(self):
+        # Use recorded lock geometry plus synthetic bounded measurement variation,
+        # not a claim to have recovered the real flight's missing trajectory.
+        for center, offset, z, yaw in (((1.5614, 1.8733, -.1479), .243, 1.0051, 1.58),
+                                      ((1.4569, 1.8843, -.1517), .049, 1.0233, .19)):
+            with self.subTest(center=center):
+                r = Rig(replace(CFG, release_enabled=False), count=3, servo=False)
+                r.center = center
+                r.pose = (center[0]-offset, center[1], z, math.radians(yaw), 0.)
+                r.to_visual()
+                lock = None
+                actions = []
+                speed = 0.
+                for k in range(400):
+                    cmd = r.step(dt=.05, speed=speed, camera=r.m.guide.lock is None)
+                    if r.m.phase == "LANDING":
+                        break
+                    if r.m.phase != "TRACK":
+                        continue
+                    if lock is None:
+                        lock = r.m.guide.lock
+                    self.assertIs(r.m.guide.lock, lock)
+                    actions.append(r.m.decision.action)
+                    if cmd and cmd.kind == "REFERENCE":
+                        x, y, ref_z, heading = cmd.data[1]
+                        dx = .0551 if k % 2 else .0549
+                        if "DESCEND" in actions:
+                            self.assertIsNone(heading)
+                            self.assertEqual((x, y), center[:2])
+                        else:
+                            self.assertAlmostEqual(ref_z, z)
+                        # Follow the reference with a persistent 5.5 cm bias.
+                        r.pose = (min(x, center[0]-dx), y, ref_z, r.pose[3] if heading is None else heading, 0.)
+                        speed = .09
+                self.assertEqual(r.m.phase, "LANDING", r.m.reason)
+                self.assertEqual(r.cmds.count("POSE"), 3)
+                self.assertNotIn("VELOCITY", r.cmds)
+                self.assertEqual(r.cmds.count("LAND"), 1)
+                self.assertNotIn("HOLD", actions)
+                self.assertNotIn("ALIGN", actions[actions.index("DESCEND"):])
+                self.assertLess(r.m.decision.error, CFG.approach.final_xy_tolerance_m)
+                self.assertNotIn("RELEASE", r.cmds)
+
+    def test_reference_must_be_acknowledged_and_retained(self):
+        for fault in ("HOVER", "VEL_CTRL", "POSE_CTRL", "RELEASED"):
+            with self.subTest(fault=fault):
+                r = Rig()
+                r.to_track()
+                r.ctrl = fault
+                r.step()
+                self.assertEqual(r.m.phase, "FAILED")
+                self.assertNotIn("LAND", r.cmds)
+        r = Rig()
+        r.to_visual()
+        for _ in range(25):
+            if r.m.phase == "TRACK":
+                r.ctrl = "HOVER"
+            r.step()
+        self.assertEqual(r.m.phase, "FAILED")
+        self.assertIn("did not accept POSE_REF", r.m.reason)
+        self.assertNotIn("LAND", r.cmds)
+
+    def test_timeout_outside_bounds_never_forces_landing(self):
+        r = Rig()
+        r.to_track()
+        r.pose = (.09, 0., 1., 0., 0.)
+        for _ in range(410):
+            r.step(camera=False)
+            if r.m.done:
+                break
+        self.assertEqual(r.m.phase, "FAILED")
+        self.assertEqual(r.m.reason, "position approach timeout")
+        self.assertNotIn("LAND", r.cmds)
         self.assertNotIn("RELEASE", r.cmds)
 
     def test_pair_or_triple_only_frames_view_until_an_independent_four_code_lock(self):
@@ -459,8 +513,9 @@ class TestMission(unittest.TestCase):
                 self.assertEqual(r.m.guide.lock.mask, 15)
                 self.assertTrue(all(f.mask == 15 for f in r.m.guide.samples))
                 self.assertAlmostEqual(r.m.guide.lock.center[0], .17)
-                self.assertEqual(r.cmds.count("HOVER"), 1)
-                self.assertEqual(r.cmds.count("RESUME"), 1)
+                self.assertEqual(r.cmds.count("HOVER"), 2)
+                self.assertEqual(r.cmds.count("RESUME"), 2)
+                self.assertEqual(r.cmds[-1], "REFERENCE")
                 self.assertNotIn("LAND", r.cmds)
 
     def test_partial_estimates_never_trigger_descent_even_at_handoff_height(self):
@@ -503,7 +558,9 @@ class TestMission(unittest.TestCase):
                 if fault in ("pose", "speed"):
                     for _ in range(3):
                         cmd = r.step(skip=(fault,))
-                    self.assertEqual(cmd.data[1], (0., 0., 0., 0.))
+                    self.assertEqual(cmd.kind, "REFERENCE")
+                    self.assertEqual(cmd.data[1][:3], r.pose[:3])
+                    self.assertEqual(r.m.decision.action, "HOLD")
                     for _ in range(4):
                         r.step(skip=(fault,))
                     self.assertIn("navigation", r.m.reason)
@@ -518,27 +575,20 @@ class TestMission(unittest.TestCase):
                 self.assertNotIn("LAND", r.cmds)
                 self.assertNotIn("RELEASE", r.cmds)
 
-    def test_conflict_before_next_tick_cannot_be_hidden_by_one_good_frame(self):
+    def test_late_images_and_wrong_station_do_not_override_a_map_lock(self):
         r = Rig()
         r.to_track()
-        for _ in range(10):
-            r.step()
-        self.assertEqual(r.m.decision.action, "DESCEND")
         lock = r.m.guide.lock
-        stamp = r.t + 100.05
-        r.m.observation("FI01", True, Fix(stamp, (.09, 0., 0.), 0., 15), stamp, stamp, r.t+.05)
-        self.assertEqual(r.step().data[1], (0., 0., 0., 0.))
-        self.assertEqual(r.m.decision.action, "HOLD")
-        self.assertEqual(r.step().data[1][2], 0.)
-        self.assertEqual(r.m.decision.action, "ALIGN")
-        self.assertIs(r.m.guide.lock, lock)
-        r.center = (.08, 0., 0.)
-        for _ in range(35):
+        last_image = r.m.stamps["image"]
+        r.center = (.29, .03, -.12)
+        for _ in range(40):
+            stamp = r.t + 100.05
+            r.m.observation("FI02", False, None, stamp, stamp, r.t+.05)
             r.step()
-        self.assertEqual(r.m.phase, "FAILED")
-        self.assertIn("inconsistent with lock", r.m.reason)
+        self.assertIs(r.m.guide.lock, lock)
+        self.assertEqual(r.m.stamps["image"], last_image)
+        self.assertEqual(r.m.decision.action, "DESCEND")
         self.assertNotIn("LAND", r.cmds)
-        self.assertNotIn("RELEASE", r.cmds)
 
     def test_stale_images_mask_or_outside_capture(self):
         for reason in ("no_frame", "two", "three", "far", "low", "nan", "wrong_id", "same_frame"):

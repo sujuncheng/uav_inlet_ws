@@ -4,6 +4,8 @@ import importlib.util
 import os
 from pathlib import Path
 import sys
+import threading
+import xml.etree.ElementTree as ET
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
@@ -34,8 +36,19 @@ class StartupTest(TestCase):
                                       "/uav_ctrl_node/goal_heartbeat_timeout": 1.}.__getitem__
         self.pubs = {"/mavros/setpoint_raw/local": ["/uav_ctrl_node"],
                      "/inlet/observation": ["/inlet_detector"]}
-        self.subs = {}
+        self.subs = {"/uav_ctrl/cmd_pose_ref": ["/uav_ctrl_node"]}
         graph.getSystemState.return_value = (self.pubs, self.subs, {})
+
+    def test_missing_stream_support_and_competing_publisher_block_startup(self):
+        cfg = replace(self.cfg, release_enabled=False)
+        self.subs["/uav_ctrl/cmd_pose_ref"] = ["/monitor"]
+        with self.assertRaisesRegex(ValueError, "base 缺少"):
+            self.task.check_graph(False, cfg)
+        self.subs["/uav_ctrl/cmd_pose_ref"].append("/uav_ctrl_node")
+        self.pubs["/uav_ctrl/cmd_pose_ref"] = ["/competitor"]
+        with self.assertRaisesRegex(ValueError, "另有控制源"):
+            self.task.check_graph(False, cfg)
+        self.task.rospy.Publisher.assert_not_called()
 
     def test_full_mission_preflight_requires_both_servo_endpoints(self):
         with self.assertRaisesRegex(ValueError, r"/uav_servo/command.*?/uav_servo/ack"):
@@ -67,3 +80,40 @@ class StartupTest(TestCase):
         del self.pubs["/inlet/observation"]
         with self.assertRaisesRegex(ValueError, "vision"):
             self.task.check_graph(False, cfg)
+
+
+class VisionLifecycleTest(TestCase):
+    def test_tracker_exit_does_not_terminate_other_nodes_or_require_a_frame(self):
+        modules = {key: Mock() for key in (
+            "rospy", "geometry_msgs.msg", "std_msgs.msg", "sensor_msgs.msg", "message_filters",
+            "tf2_ros", "cv_bridge", "inlet_vision.msg")}
+        spec = importlib.util.spec_from_file_location(
+            "offline_inlet_detector", ROOT.parent / "inlet_vision/scripts/inlet_detector.py")
+        detector = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, modules):
+            spec.loader.exec_module(detector)
+        node = detector.Detector.__new__(detector.Detector)
+        node.condition = threading.Condition()
+        node.pending = (object(), object())
+        node.last_stamp, node.stop_requested = 0, False
+        node.process = Mock()
+        for phase in ("WAIT", "ROUTE", "VISUAL", "PAUSING", "RESUMING", "COARSE"):
+            node.on_phase(Mock(data=phase))
+            self.assertFalse(node.stop_requested)
+            self.assertIsNotNone(node.pending)
+        node.on_phase(Mock(data="TRACK"))
+        self.assertTrue(node.stop_requested)
+        self.assertIsNone(node.pending)
+        image = Mock()
+        image.header.stamp.to_nsec.return_value = 1
+        node.enqueue(image, None)
+        self.assertIsNone(node.pending)
+        detector.rospy.is_shutdown.return_value = False
+        node.run()
+        node.process.assert_not_called()
+        detector.rospy.signal_shutdown.assert_called_once()
+        launch = ET.parse(ROOT.parent / "inlet_bringup/launch/vision.launch")
+        item = launch.find("./node[@name='inlet_detector']")
+        self.assertIsNotNone(item)
+        for attr in ("required", "respawn"):
+            self.assertEqual(item.get(attr, "false"), "false")

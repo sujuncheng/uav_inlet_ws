@@ -61,7 +61,7 @@ bash start_sensors.sh --check --vehicle config/vehicles/uav_360 --no-servo
 
 ## 环境
 
-基准为 Ubuntu 20.04、ROS 1 Noetic、Python 3.8。实机请使用提供 `uav_cam.configuration.read_intrinsics` 和 `raw_only` 的底座版本。本项目以 Catkin 叠加方式加载底座，不重复编译或复制 Livox、FAST-LIO、MAVROS 配置和飞控控制器。Linux 源码包只含本项目源码、文档和印刷件，底座、设备配置与 PX4 源码需另备。
+基准为 Ubuntu 20.04、ROS 1 Noetic、Python 3.8。底座须提供 `uav_ctrl/cmd_pose_ref` 连续位置订阅，实机还需要 `uav_cam.configuration.read_intrinsics` 和 `raw_only`。若出现“base 缺少 /uav_ctrl/cmd_pose_ref”，应确认已经落地锁桨，再更新、编译并重启底座控制器。旧二进制仅重启 inlet 无法使用新接口。本项目以 Catkin 叠加方式加载底座，不重复编译或复制 Livox、FAST-LIO、MAVROS 配置和飞控控制器。Linux 源码包只含本项目源码、文档和印刷件，底座、设备配置与 PX4 源码需另备。
 
 1. 按底座 README 安装相应依赖。仿真可先在底座执行 `bash build.sh sim`。实机按底座要求标定 Livox 和飞控 IMU，执行 `bash build.sh full`。如底座不在 `~/uav_base_ws`，设置 `export UAV_BASE_WS=/实际路径/uav_base_ws`。
 2. 在目标机检出经过验证的 Git 版本到 `~/uav_inlet_ws`。有远端时可用 `git clone <仓库地址> ~/uav_inlet_ws`，随后进入目录执行 `git checkout --detach <已验证的提交号>`。离线部署也可将[源码包](validation.md#打包和校验)解到空目录。每台机器独立构建，`build/`、`devel/`、`install/` 包含本机路径，不跨机器复用。
@@ -146,7 +146,7 @@ python3 tools/check_view.py --sim
 python3 tools/check_view.py --height 1.0 --offset 0.15 --yaw 12
 ```
 
-上例末点高度、初始偏差和 U 相对机头的角度均为示例。工具对机体水平时的 16 个水平偏移方向做投影检查。码过小需降低末点高度或增大码体。低空视场容不下标记时应提高交接高度、缩小布置半径或增大相机视场。收拢间距前复核开口及白边。不要通过放宽识码质量来掩盖标定问题。实拍还要检查光照、运动模糊、振动、曝光、反光和机架遮挡。
+上例末点高度、初始偏差和 U 相对机头的角度均为示例。工具对机体水平时的 16 个水平偏移方向做投影检查。码过小需降低末点高度或增大码体。只需在锁定前能将四码完整收入画面，交接高度不再要求看见二维码。收拢间距前复核开口及白边。不要通过放宽识码质量来掩盖标定问题。实拍还要检查光照、运动模糊、振动、曝光、反光和机架遮挡。
 
 ### 用实拍照片验证
 
@@ -174,11 +174,11 @@ python3 vision_bench.py --level --headless --photo config/local/raw.png
 
 ### 联合定位原理
 
-识别器用 ZBar 在同一画面提取多个二维码。编号严格匹配，复读只使用同一帧。忽略无关码，重复编号、边长过小、被裁切或几何不一致的已知码会使该帧无效。在 `VISUAL`、`COARSE` 和 `TRACK` 中，原图完全没读出目标码也会放大同一帧重试一次。一次只选一组完整的解码结果。两张同站号的不同码就能估计粗调方向。默认三码可用于锁定后复核。**任务首次锁定始终要求同帧 UDLR 四码**。锁定后复核所需的最少码数取 `board.yaml` 和 `mission.yaml` 中两个 `min_codes` 的较大值。
+识别器用 ZBar 在同一画面提取多个二维码。编号严格匹配，复读只使用同一帧。忽略无关码，重复编号、边长过小、被裁切或几何不一致的已知码会使该帧无效。在 `VISUAL` 和 `COARSE` 中，原图完全没读出目标码也会放大同一帧重试一次。一次只选一组完整的解码结果。两张同站号的不同码就能估计粗调方向。三码也只用于粗调。**锁定必须使用同帧识别出的 UDLR 四码**。`board.yaml` 中的 `min_codes` 用于普通识别输出，不会放宽锁定要求。
 
 [几何实现](../src/inlet_vision/src/inlet_vision/geometry.py) 先将光学坐标下的四角像素去畸变，再用采集时刻的机体姿态与安装外参把射线旋转到 map。相机轴向遵循 [OpenCV 相机投影约定](https://docs.opencv.org/4.x/d5/d1f/calib3d_solvePnP.html)。对水平面，将每条射线的水平分量除以向下分量后，归一化平面与实际码板之间只剩平移、旋转和统一比例。先用码心与方向编号估计对应关系，再按实际观测到的码数，用 8、12 或 16 个角点做最小二乘拟合，求出中心、高度和航向。两码的 8 角点估计只用于水平居中。以最大角点误差及均方根重投影误差复核。平台有显著坡度、外参错误或测量比例有误时，不能用这些误差阈值代替实测检查。
 
-### 固定目标与复核
+### 固定目标与导航下降
 
 本方案适用于固定、水平的平台。最后一个航点确认稳定后，`VISUAL` 才开始采样。
 
@@ -186,26 +186,35 @@ python3 vision_bench.py --level --headless --photo config/local/raw.png
 
 水平台架使用 `python3 vision_bench.py --level` 检查。两码或三码时的 `FRAMING` 给出让镜头居中的水平位移估计，`F` 表示前，`L` 表示左，单位 mm。四码图像的 `LEVEL` 给出进料口相对机体的几何估计。无标定的纯解码模式不计算位移。
 
-**四码锁定。** 合格的四码帧至少 5 帧、跨度至少 0.65 秒，逐对检查中心三维距离和 U 方向差。少量缺码不加入平均，也不刷新有效时间。中心取均值，航向取圆周均值。每轮只打印一次 `LOCK map=(x, y, z) U=... frames=...`。这里的 z 是局部地图中码平面的高度，可能与尺量台高不同。
+**四码锁定。** 合格的四码帧至少 5 帧、跨度至少 0.65 秒，逐对检查中心三维距离和 U 方向差。每帧采集到接收的时延、有效采样之间的采集时间差和接收时间差分别受 `observation_max_age_s` 限制，默认 0.35 秒。少量缺码不加入平均，也不刷新有效时间。中心取均值，航向取圆周均值。每轮只打印一次 `LOCK map=(x, y, z) U=... frames=...`。这里的 z 是局部地图中码平面的高度，可能与尺量台高不同。
 
-`TRACK` 按最新 `/mavros/local_position/pose` 和速度反馈计算指令。目标机头为 U 方向加 `yaw_offset_deg`，关闭 `align_yaw` 则保持末点航向。目标机体 XY 为锁定中心减去按目标航向旋转的投放口偏移。相机安装偏移由视觉节点处理，不能再填进 `outlet_xy_m`。下降高度按当前机体 z 减锁定码面 z 计算。不要把码面 z 当作飞行航点。
+锁定后不再接收图像作为控制依据。进入 `TRACK` 时，`inlet_detector` 正常退出，原图仍由相机发布。任务按最新 `/mavros/local_position/pose` 和速度反馈计算指令。目标机头为 U 方向加 `yaw_offset_deg`，关闭 `align_yaw` 则保持末点航向。目标机体 XY 为锁定中心减去按目标航向旋转的投放口偏移。相机安装偏移由视觉节点处理，不能再填进 `outlet_xy_m`。下降高度按当前机体 z 减锁定码面 z 计算。不要把码面 z 当作飞行航点。
 
-已有 `config/local/mission.yaml` 可以直接使用。下表中的新参数省略时采用模板默认值，可放在 `approach` 下。无需重建本地配置。
+升级前备份 `config/local/mission.yaml`。原有 `xy_tolerance_m` 和 `final_xy_tolerance_m` 仍然生效，若沿用 0.055 和 0.030 两个旧值仍有可能长时间等待。对照下表修改这两个字段。旧文件中 `approach.min_codes` 和 `approach.review_frames` 仅作兼容读取，不再参与飞行控制。下表中的新参数省略时采用模板默认值，可放在 `approach` 下。无需重建本地配置。
 
 | 参数 | 默认值 | 作用 |
 |---|---:|---|
+| `xy_tolerance_m` | 0.080 | 开始或恢复下降的水平误差上限，单位 m |
+| `pause_xy_m` | 0.110 | 已经下降时超过此值才因水平偏差暂停，须大于开始容差、小于引导半径 |
+| `final_xy_tolerance_m` | 0.070 | 请求 LAND 的水平误差上限，不能超过开始容差或推杆收拢半径 |
+| `track_max_speed_mps` | 0.12 | 开始、恢复下降和请求 LAND 前的实测三维速度上限。锁定前仍使用 `max_speed_mps` |
+| `track_stable_time_s` | 0.35 | 锁定后的最小稳定时长，还需达到独立位姿数量 `stable_frames` |
+| `track_timeout_s` | 40 | 锁定到请求 LAND 的独立期限。锁定前仍由 `timeout_s` 限制 |
 | `coarse_max_xy_mps` | 0.06 | 视场居中时的水平速度上限，单位 m/s |
 | `coarse_timeout_s` | 10 | 两帧粗定位一致后仍未完成四码锁定的等待上限，单位秒 |
-| `review_frames` | 2 | 冲突或过期后恢复、开始下降、低空交接需要的独立有效复核帧数 |
 | `max_pose_step_m` | 0.10 | 控制权交接、粗调和跟踪时相邻两条机体位置的最大三维位移，单位 m |
 | `max_yaw_step_deg` | 12 | 控制权交接、粗调和跟踪时相邻两条机体航向的最大变化，按最短转角计算 |
 
-**看日志时区分以下情况。**
+**位置控制。** 普通航点使用 `cmd_pose` 和到点回执，只有粗调使用 `cmd_vel`。四码锁定后，任务先请求暂停、确认并恢复，再通过 `/uav_ctrl/cmd_pose_ref` 每秒约 20 次输出 map 位置参考。底座确认 `POSE_REF` 后才推进轨迹。连续位置指令默认断流 0.30 秒会使底座回到当前位置悬停。出现权限丢失或飞手接管时，任务终止本轮引导。
 
-- `ALIGN` 和 `DESCEND` 使用锁定坐标。稳定性按独立导航位姿计数。普通缺码时，在最近一次可信图像的 0.35 秒有效期内，已开始的下降可以继续，指令随最新位姿重新计算。缺码不会启动下降或触发 LAND。
-- `HOLD` 是 TRACK 内的零速度指令。复核过期、站号或相机异常、中心偏离锁定点超过 45 mm 或 U 方向差超过 5° 都会暂停。后续复核必须仍匹配原锁定点。无人机不会追随漂移的二维码估计。连续 3 秒无可信观测或整个引导达到 40 秒，任务退出。
-- `SETTLE` 需要在交接高度重新稳定。锁定点和低空新图像必须同时满足最终 XY、航向与高度范围检查。等待过程中仅靠缓存的图像不能触发 LAND。
-- `map pose jump after target lock` 会中止本轮。位姿或速度过期 0.25 秒先暂停，到 0.5 秒退出。相邻位姿检查无法识别所有估计器重置或缓慢漂移，也无法消除安装外参的系统误差。先在无桨状态下核对相机外参、实测码距和高低两处的地图坐标一致性。确认实际落点和朝向满足推杆收拢范围之前保持 `release_enabled: false`。
+**观察日志。** 动作变化及跟踪期间约每 2 秒打印误差、相对高度、航向偏差、实测三维速度、地图参考高度 `ref_z` 和连续计数。`xy`、`yaw`、`speed` 分别指水平误差、偏航和速度未达标，`position reference` 表示水平参考点仍在推进。`stabilizing` 表示累计时长和位姿数量。
+
+- `ALIGN` 保持切换时测得的 Z，同时向锁定目标平移和转向。水平参考推进上限 0.20 m/s，航向参考变化上限 15°/s。首次下降要求航向偏差不超过 5°。控制循环重复读到同一位姿不会增加计数。
+- `DESCEND` 固定 XY，Z 参考按最多 0.14 m/s 降低，最多领先实测位置 0.15 m。位置参考速度不等于实测速度。首次下降起不指定偏航角，偏航角速度为零。水平误差超过 11 cm 时以当前高度刹停，回到 8 cm 内且稳定后恢复，全程不再调头。
+- `SETTLE` 参考高度已到达锁定码面上方 0.62 m，实际相对高度须在最小引导高度 0.48 m 和交接高度加 0.05 m 之间。确认实测水平误差、低速和独立位姿稳定后才请求 LAND。已在交接高度以下开始时不要求重新爬升，仍须完成首次对准。
+- `HOLD` 暂停推进，使用最近的实测位置。位姿或速度过期 0.25 秒、倾角或引导范围异常时进入此状态。导航过期 0.5 秒、位姿突跳或超时会终止引导。发生单次航向突跳仍按定位异常处理。位置引导超时不强制 LAND，需飞手确认实际状态。
+
+**适用条件。** 只适用于固定平台和短时间内稳定的地图坐标。锁定后无法用图像发现平台移动、定位慢漂或初始标定偏差。下降后不再补偿航向漂移，需实测着地姿态是否在推杆可收拢范围内。核验前保持 `release_enabled: false`。
 
 ## 选择是否投放
 
@@ -252,7 +261,7 @@ bash start_sensors.sh --no-servo         # 台架检查或禁用投放的任务�
 bash start_sensors.sh --servo            # 完整任务需要命令与回执链路
 ```
 
-直接运行 `bash start_sensors.sh` 使用配置的 `servo` 值。可用 `--sensors`、`--vehicle`、`--board` 指定路径。启动脚本将所选底座机体目录传给 `uav_cam`，把原图、CameraInfo 话题和光学帧名传给识别节点。若已单独运行底座相机和串口桥，使用默认话题时只需 `roslaunch inlet_bringup vision.launch`。自定义话题时传入同一档案的 `image:=...`、`info:=...`、`optical_frame:=...`，不要重复启动相机。
+直接运行 `bash start_sensors.sh` 使用配置的 `servo` 值。可用 `--sensors`、`--vehicle`、`--board` 指定路径。启动脚本将所选底座机体目录传给 `uav_cam`，把原图、CameraInfo 话题和光学帧名传给识别节点。如果底座相机已经独立运行，使用 `bash start_sensors.sh --vision-only`，它读取同一套相机档案和码板参数，只启动识别。
 
 **终端 C** 先检查观测。将平台相对无人机沿前、后、左、右移动已知距离，验证中心、方向、尺度以及遮挡后的拒绝行为。
 
@@ -274,7 +283,14 @@ bash start_mission.sh --physical
 
 需要覆盖时，仍可用 `bash start_mission.sh --physical 航线文件 任务文件`，或只给航线。只替换任务文件时第一个路径传 `""`。安装空间先加载 `install/setup.bash`，使用 `rosrun inlet_mission inlet_task.py --physical`，可选 `--waypoints` 和 `--config`。入口只选一个。
 
-这版增加了 `InletObservation` 的粗调字段。首次更新后，在 `~/uav_inlet_ws` 运行 `bash build.sh`，确认视觉和任务节点使用同一版消息。正常启动命令不变。
+**准备下一轮。** 确认已降落上锁，按底座要求准备新的控制器会话。完成过锁定后，先检查原图和识别节点的状态。原图仍在发布且识别节点已退出时，另开终端运行下列命令。若原相机会话也已结束，则直接按终端 B 的方式重新启动。不要同时启动两个识别节点。
+
+```bash
+cd ~/uav_inlet_ws
+bash start_sensors.sh --vision-only
+```
+
+升级后需重新编译并重新加载启动文件。请勿在旧版 `vision.launch` 会话中热替换识别脚本。旧启动文件会在识别节点退出时一并关闭同组节点。
 
 ## 观察与处置
 
@@ -282,9 +298,10 @@ bash start_mission.sh --physical
 |---|---|
 | `/usb_cam/image_raw`、`/usb_cam/camera_info` | 同帧同时间戳，标定与分辨率必须一致 |
 | `/mavros/local_position/pose`、`velocity_local` | 位置姿态、稳定速度，图像时间用前后位姿插值，间隔最长 0.12 秒 |
-| `/inlet/observation` | `inlet_vision/InletObservation`，`framing_valid` 和 `framing_xy` 仅用于居中。`valid` 单独指示普通定位结果可用。两码时可以前者为真、后者为假。掩码 U=1、D=2、L=4、R=8 |
-| `/inlet/debug_image` | 有订阅者时输出状态栏、已读码、相机主点与进料口圈。画面内橙色问号表示推测的缺码位置，不计入实测码数。图像及标定不可用时查看节点日志 |
-| `/inlet/phase` | WAIT → ROUTE → VISUAL → PAUSING → RESUMING → 可选 COARSE → TRACK → LANDING → COMPLETE。启用投放时在 LANDING 后增加 DELAY → ACK。失败为 FAILED |
+| `/inlet/observation` | 进入 `TRACK` 后停止发布。`inlet_vision/InletObservation`，`framing_valid` 和 `framing_xy` 仅用于居中。`valid` 单独指示普通定位结果可用。两码时可以前者为真、后者为假。掩码 U=1、D=2、L=4、R=8 |
+| `/inlet/debug_image` | 进入 `TRACK` 后画面停止更新，可切到 `/usb_cam/image_raw` 观察下降。锁定前有订阅者时输出状态栏、已读码、相机主点与进料口圈。画面内橙色问号表示推测的缺码位置，不计入实测码数。图像及标定不可用时查看节点日志 |
+| `/inlet/phase` | WAIT → ROUTE → VISUAL → PAUSING → RESUMING → 可选 COARSE → 再次 PAUSING 和 RESUMING（仅经过 COARSE 时）→ TRACK → LANDING → COMPLETE。启用投放时在 LANDING 后增加 DELAY → ACK。失败为 FAILED |
+| `/uav_ctrl/cmd_pose_ref` | `geometry_msgs/PoseStamped`，连续地图位置参考。该接口的全零四元数表示不指定航向。普通航点 `cmd_pose` 保留原有全零四元数约定 |
 | `/uav_ctrl/state`、`ready`、`arrived` | 结合四种带时间戳回执判断当前权限和稳定状态 |
 | `/mavros/state`、`/mavros/extended_state` | 飞控连接、解锁状态、着陆检测 |
 | `/uav_servo/command`、`/uav_servo/ack` | 实机舵机全通道命令与 ID 回执。仿真仅用 `/inlet_sim/servo/*` |

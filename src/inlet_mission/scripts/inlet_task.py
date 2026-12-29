@@ -20,7 +20,7 @@ from std_srvs.srv import Trigger
 from inlet_vision.board import Board
 from inlet_vision.config_paths import config_path
 from inlet_vision.msg import InletObservation
-from inlet_mission.guidance import CONFLICT, Fix
+from inlet_mission.guidance import Fix
 from inlet_mission.mission import Mission
 from inlet_mission.settings import Route, Settings
 
@@ -43,11 +43,17 @@ def check_graph(sim, cfg):
     if sim and any(pubs.get("/iris/camera/rgb/"+name) != ["/gazebo"]
                    for name in ("image_raw", "camera_info")):
         raise ValueError("SITL needs the native Gazebo downward RGB camera and calibration")
-    for name in ("/uav_ctrl/cmd_pose", "/uav_ctrl/cmd_vel", "/uav_ctrl/goal_heartbeat", base+"/command"):
+    for name in ("/uav_ctrl/cmd_pose", "/uav_ctrl/cmd_vel", "/uav_ctrl/cmd_pose_ref",
+                 "/uav_ctrl/goal_heartbeat", base+"/command"):
         if pubs.get(name):
             raise ValueError("另有控制源 %s %s" % (name, pubs[name]))
     if set(pubs.get("/mavros/setpoint_raw/local", [])) != {"/uav_ctrl_node"}:
         raise ValueError("expected a single uav_ctrl_node setpoint publisher")
+    if "/uav_ctrl_node" not in subs.get("/uav_ctrl/cmd_pose_ref", []):
+        raise ValueError("base 缺少 /uav_ctrl/cmd_pose_ref，请更新并编译 uav_base_ws 后重新启动控制器")
+    if not sim and not pubs.get("/inlet/observation"):
+        raise ValueError("missing inlet vision node。首次运行请启动 bash start_sensors.sh，"
+                         "若此前已锁定且相机仍在运行，用 bash start_sensors.sh --vision-only 重启识别")
     if len(pubs.get("/inlet/observation", [])) != 1:
         raise ValueError("expected one inlet vision node")
     if not sim and cfg.release_enabled:
@@ -83,6 +89,7 @@ class Adapter:
         self.core = Mission(route, cfg, time.monotonic(), secrets.randbelow(2147483647) + 1)
         self.status = rospy.Publisher("/inlet/phase", String, queue_size=5, latch=True)
         self.poses = rospy.Publisher("/uav_ctrl/cmd_pose", PoseStamped, queue_size=1)
+        self.references = rospy.Publisher("/uav_ctrl/cmd_pose_ref", PoseStamped, queue_size=1)
         self.beats = rospy.Publisher("/uav_ctrl/goal_heartbeat", Time, queue_size=1)
         self.velocity = rospy.Publisher("/uav_ctrl/cmd_vel", TwistStamped, queue_size=1)
         self.services = {name: rospy.ServiceProxy("/uav_ctrl/"+name.lower(), Trigger)
@@ -177,6 +184,14 @@ class Adapter:
             self.poses.publish(pose_message(data))
         elif kind == "HEARTBEAT":
             self.beats.publish(Time(data=rostime(data)))
+        elif kind == "REFERENCE":
+            ns, (x, y, z, yaw) = data
+            msg = PoseStamped()
+            msg.header.stamp, msg.header.frame_id = rostime(ns), "map"
+            msg.pose.position.x, msg.pose.position.y, msg.pose.position.z = x, y, z
+            if yaw is not None:
+                msg.pose.orientation.z, msg.pose.orientation.w = math.sin(yaw/2), math.cos(yaw/2)
+            self.references.publish(msg)
         elif kind == "VELOCITY":
             ns, (vx, vy, vz, rate) = data
             msg = TwistStamped()
@@ -197,33 +212,38 @@ class Adapter:
 
     def run(self):
         phase = decision = None
-        last_wait, last_report = (), -math.inf
+        last_wait, last_report, last_track = (), -math.inf, -math.inf
         for name in self.services:
             rospy.wait_for_service("/uav_ctrl/"+name.lower(), timeout=min(2., self.core.route.startup))
         while not rospy.is_shutdown():
             with self.lock:
-                links = all(t.get_num_connections() for t in [self.poses, self.beats, self.velocity, *self.receipts])
+                links = all(t.get_num_connections() for t in [self.poses, self.beats, self.velocity, self.references, *self.receipts])
                 servo = (self.servo is not None and self.servo.get_num_connections() > 0
                          and self.acks.get_num_connections() == 1)
                 now = time.monotonic()
                 command = self.core.tick(now, rospy.Time.now().to_nsec(), links, servo)
                 current = self.core.decision
-                if current and (not decision or (current.action, current.detail) != (decision.action, decision.detail)):
+                if current and (not decision or current.action != decision.action
+                                or (self.core.phase == "TRACK" and now - last_track >= 2.)):
+                    last_track = now
                     decision = self.core.decision
                     if decision.action == "ACQUIRED":
                         guide = self.core.guide
                         rospy.loginfo("[inlet] LOCK map=(%.4f, %.4f, %.4f) U=%.2f deg frames=%d",
                                       *guide.lock.center, math.degrees(guide.lock.yaw), len(guide.samples))
-                    if decision.detail == CONFLICT:
-                        rospy.logwarn("[inlet] 观测偏离锁定点 %.3f m，航向差 %.2f deg",
-                                      *self.core.guide.conflict)
-                    rospy.loginfo("[inlet] %s error=%.3f m height=%.3f m yaw_error=%.2f deg %s",
+                    detail = decision.detail
+                    if current.reference:
+                        detail = "speed=%.3f m/s ref_z=%.3f m samples=%d %s" % (
+                            self.core.speed, current.reference[2], self.core.guide.nav_count, detail)
+                    rospy.loginfo("[inlet] %s error=%.4f m height=%.3f m yaw_error=%.2f deg %s",
                                   decision.action, decision.error, decision.height,
-                                  math.degrees(decision.yaw_error), decision.detail)
+                                  math.degrees(decision.yaw_error), detail)
                 if phase != self.core.phase:
                     phase = self.core.phase
                     rospy.loginfo("[inlet] phase=%s", phase)
                     self.status.publish(String(data=phase))
+                    if phase == "TRACK":
+                        rospy.loginfo("[inlet] 使用锁定坐标，结束二维码识别，POSE_REF 定高对准并限速下降")
                 if phase == "WAIT" and now - self.core.start >= 0.5:
                     reasons = self.core.wait_reasons
                     if now - last_report >= (0.5 if reasons != last_wait else 5.0):

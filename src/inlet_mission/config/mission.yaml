@@ -4,31 +4,33 @@ release_enabled: true         # false 时仍飞航线并视觉降落，上锁后
 sim_auto_start: true          # 仅仿真。false 时保持锁桨，另开终端执行 bash start_sim.sh --start
 station: FI01
 approach:
-  timeout_s: 40.0              # 从最后一个点稳定到请求降落的总期限
-  lost_timeout_s: 3.0          # 初始及持续无有效二维码的等待上限
-  observation_max_age_s: 0.35  # 上次可信观测过期即暂停，缺码不会续期
+  timeout_s: 40.0              # 从末点稳定到四码锁定的最长期限
+  lost_timeout_s: 3.0          # 仅锁定前，等待有效二维码的上限
+  observation_max_age_s: 0.35  # 仅锁定前，单帧和采样间隔的有效期
   coarse_max_xy_mps: 0.06      # 末点仅有两、三码时，按相机视场做限速水平调整
   coarse_timeout_s: 10.0       # 进入粗对准后尚未锁定四码的最长时间，包含等待稳定
-  min_codes: 3                 # 复核至少 3 或 4 码。初次锁定始终要求同帧四码
-  review_frames: 2             # 恢复、允许下降及最终交接要求的新复核帧数
-  stable_time_s: 0.65          # 锁定前用图像时间，锁定后用导航位姿时间
+  stable_time_s: 0.65          # 四码锁定的最小时间跨度
   stable_frames: 5             # 同时满足时长及独立采样数
-  max_target_shift_m: 0.045    # 首批码板中心三维差值和后续相对固定中心的偏差上限
+  max_target_shift_m: 0.045    # 锁定前同组观测之间的最大三维距离
   max_target_yaw_shift_deg: 5.0
   max_pose_step_m: 0.10        # 控制权交接、粗调和跟踪时相邻 map 位姿的最大三维位移
   max_yaw_step_deg: 12.0       # 控制权交接、粗调和跟踪时相邻 map 位姿的最大航向变化
   capture_radius_m: 0.38       # 相对末点实测位置的最大水平修正范围
-  xy_gain: 1.40                # 水平误差到速度的比例增益，1/s
-  max_xy_mps: 0.20
-  max_descent_mps: 0.14
+  xy_gain: 1.40                # 仅锁定前，水平取景误差到速度的增益
+  max_xy_mps: 0.20             # 水平参考点推进限速，也限制粗对准
+  max_descent_mps: 0.14        # Z 位置参考下降限速，不代表实测速度
   max_yaw_rate_deg_s: 15.0
-  xy_tolerance_m: 0.055        # 允许视觉下降时的投放口投影误差
-  final_xy_tolerance_m: 0.030  # 请求飞控降落前的更紧容差
-  yaw_tolerance_deg: 5.0
-  max_speed_mps: 0.085
+  xy_tolerance_m: 0.080        # 开始或恢复下降的水平容差
+  pause_xy_m: 0.110            # 下降中超出此范围才暂停降高，保持水平对准
+  final_xy_tolerance_m: 0.070  # 交给 PX4 LAND 前的水平容差
+  yaw_tolerance_deg: 5.0       # 首次下降前校正，下降后不再控制航向
+  max_speed_mps: 0.085         # 仅用于视觉锁定前的三维速度检查
+  track_max_speed_mps: 0.12    # 开始、恢复下降和交接前的三维速度上限
+  track_stable_time_s: 0.35    # 锁定后连续稳定时长，仍要求 stable_frames 个独立位姿
+  track_timeout_s: 40.0        # 从锁定到发出降落请求的独立期限
   max_tilt_deg: 10.0
-  min_height_m: 0.48           # base_link 高于码平面的最小视觉控制高度
-  handoff_height_m: 0.62       # 达此高度且复核对准后，交给 PX4 LAND
+  min_height_m: 0.48           # base_link 高于码平面的最小引导高度
+  handoff_height_m: 0.62       # 位置参考停在这里，实测高度、速度、水平误差均合格才 LAND
   max_height_m: 1.65
   outlet_xy_m: [0.0, 0.0]      # base_link 到投放口的水平 FLU 偏移，前、左为正
   align_yaw: true              # 开启时机头沿 U 方向再加下列角度

@@ -75,12 +75,10 @@ def main():
             args.calibration, args.mount, vehicle=args.vehicle)
     except (OSError, ValueError, TypeError, KeyError) as exc:
         ap.error(str(exc))
-    yaw_final = -a.yaw_offset_deg if a.align_yaw else args.yaw
     checks = [("末点", args.height, args.yaw, args.offset, 2, False),
-              ("视场居中", args.height, args.yaw, 0., 4, True),
-              ("交接", a.handoff_height_m, yaw_final, a.xy_tolerance_m, max(a.min_codes, board.min_codes), False)]
+              ("视场居中", args.height, args.yaw, 0., 4, True)]
     ok = True
-    print("水平机体，16 个偏移方向，投影检查不含运动模糊和遮挡。")
+    print("水平机体，16 个偏移方向，只检查锁定前的视场，不含运动模糊和遮挡。")
     for label, height, yaw, offset, minimum, centered in checks:
         count, short_side, margin = check(board, settings, intrinsics, mount, height,
                                           math.radians(yaw), offset, centered=centered)

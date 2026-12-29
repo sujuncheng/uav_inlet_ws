@@ -28,30 +28,30 @@ class TestGuidance(unittest.TestCase):
                 return
         self.fail("expected a four-code lock")
 
-    def track(self, nav=NAV, center=CENTER, yaw=0., mask=13, dt=0.1, pose_stamp=None):
+    def track(self, nav=NAV, dt=0.1, pose_stamp=None, fresh=True):
         self.t += dt
-        stamp = 1. + self.t
-        if center is not None:
-            self.g.review(Fix(stamp, center, yaw, mask), stamp, self.t)
-        return self.g.track(nav, pose_stamp or stamp, stamp, self.t)
+        return self.g.track(nav, pose_stamp or (1. + self.t), fresh=fresh)
 
-    def test_step_limits_and_yaw(self):
+    def test_position_limits_and_shortest_yaw(self):
         self.guide()
-        center = (0.24, -0.18, 0.)
-        self.lock(center, math.pi/3)
-        act = self.track(NAV, center, math.pi/3)
+        self.lock((.24, -.18, 0.), math.pi/3)
+        self.assertEqual(self.track().reference, (0., 0., 1., 0.))
+        act = self.track(dt=.1)
         self.assertEqual(act.action, "ALIGN")
-        self.assertAlmostEqual(math.hypot(*act.velocity[:2]), CFG.approach.max_xy_mps)
-        self.assertEqual(act.velocity[2], 0.)
-        self.assertAlmostEqual(math.degrees(act.velocity[3]), 15.)
+        self.assertAlmostEqual(math.hypot(*act.reference[:2]), .1*CFG.approach.max_xy_mps)
+        self.assertEqual(act.reference[2], 1.)
+        self.assertAlmostEqual(math.degrees(act.reference[3]), 1.5)
+        self.assertEqual(act.velocity, STOP)
         nav = replace(NAV, yaw=math.radians(179))
         self.guide(nav)
         self.lock(yaw=math.radians(-179), nav=nav)
-        for _ in range(9):
-            act = self.track(nav, yaw=math.radians(-179))
+        self.track(nav)
+        self.assertAlmostEqual(math.degrees(self.track(nav).reference[3]), -179.5)
+        for _ in range(7):
+            act = self.track(nav)
         self.assertEqual(act.action, "DESCEND")
-        self.assertAlmostEqual(act.velocity[2], -0.14)
-        self.assertAlmostEqual(math.degrees(act.velocity[3]), 3.2)
+        self.assertLess(act.reference[2], 1.)
+        self.assertIsNone(act.reference[3])
 
     def test_outlet_and_fixed_heading(self):
         nav = replace(NAV, z=0.63, yaw=math.pi/2)
@@ -59,7 +59,7 @@ class TestGuidance(unittest.TestCase):
         center = (-0.04, 0.12, 0.)
         self.lock(center, 0.5, nav)
         for _ in range(9):
-            result = self.track(nav, center, 0.5)
+            result = self.track(nav)
         self.assertEqual(result.action, "LAND")
         self.assertAlmostEqual(result.error, 0.)
 
@@ -78,6 +78,27 @@ class TestGuidance(unittest.TestCase):
         self.assertIsNone(self.acquire((.04, .04, 0.)))  # cannot re-lock
         self.assertEqual(len(self.g.samples), 4)
 
+    def test_lock_uses_capture_spacing_not_processing_delay_plus_period(self):
+        self.guide()
+        # Five correct samples at 5 Hz, each 180 ms old. The previous image
+        # temporarily exceeds 350 ms while the next one is being processed.
+        for i in range(1, 41):
+            t = i * .025
+            fix = Fix(1+t-.18, CENTER, 0., 15) if i % 8 == 0 else None
+            d = self.g.acquire(fix, NAV, True, 1+t, t)
+        self.assertEqual(d.action, "ACQUIRED")
+        self.assertEqual(len(self.g.samples), 5)
+
+    def test_individually_stale_or_widely_spaced_frames_cannot_lock(self):
+        self.guide()
+        for i in range(10):
+            now = 1.+i*.1
+            self.assertIsNone(self.g.acquire(Fix(now-.36, CENTER, 0., 15), NAV, True, now, now-1))
+        self.assertFalse(self.g.samples)
+        self.g.acquire(Fix(2., CENTER, 0., 15), NAV, True, 2.25, 1.25)
+        self.g.acquire(Fix(2.4, CENTER, 0., 15), NAV, True, 2.45, 1.45)
+        self.assertEqual([f.stamp for f in self.g.samples], [2.4])
+
     def test_unstable_resets_and_duplicate_does_not_count(self):
         self.guide()
         for _ in range(5):
@@ -92,106 +113,153 @@ class TestGuidance(unittest.TestCase):
         self.assertIsNone(self.acquire(dt=0.45))
         self.assertEqual(len(self.g.samples), 1)
 
-    def test_lock_is_immutable_even_under_slow_drift(self):
+    def test_position_and_visual_deadlines_are_independent(self):
         self.guide()
         self.lock((.09, 0., 0.))
         lock = self.g.lock
-        for i in range(1, 31):
-            d = self.track(center=(.09+i*.003, 0., 0.))
+        for _ in range(50):
+            d = self.track()
             self.assertIs(self.g.lock, lock)
-            if i < 15:
-                self.assertAlmostEqual(d.velocity[0], .09*self.g.p.xy_gain)
-            if i > 15:
-                self.assertEqual(d.velocity, STOP)
-                self.assertEqual(d.action, "HOLD")
-        last = self.g.last_valid
-        for _ in range(20):
-            self.assertEqual(self.track(center=(-.12, 0., 0.)).velocity, STOP)
-        self.assertEqual(last, self.g.last_valid)
-        self.assertEqual(self.g.check_timeout(self.t), "visual target inconsistent with lock")
+            self.assertEqual(self.g.check_timeout(self.t), "")
+        self.assertAlmostEqual(d.reference[0], .09)
+        self.assertEqual(self.g.check_timeout(self.g.p.timeout_s), "")
+        self.assertEqual(self.g.check_timeout(self.g.locked_at+self.g.p.track_timeout_s+.01),
+                         "position approach timeout")
+        self.guide()
+        self.assertEqual(self.g.check_timeout(self.g.p.timeout_s), "visual acquisition timeout")
 
     def test_no_descent_when_error_or_speed_unstable(self):
         self.guide()
         self.lock()
         for i in range(25):
-            nav = replace(NAV, x=.065 if i % 2 else .038)
+            nav = replace(NAV, x=.085 if i % 2 else .038)
             self.assertEqual(self.track(nav).action, "ALIGN")
         for _ in range(25):
-            self.assertEqual(self.track(replace(NAV, speed=.11)).action, "ALIGN")
-        self.assertEqual(self.g.check_timeout(90), "visual approach timeout")
+            d = self.track(replace(NAV, speed=.13))
+            self.assertEqual((d.action, d.detail), ("ALIGN", "speed"))
+            self.assertEqual(d.reference[2], 1.)
 
-    def test_motion_updates_without_new_images_and_without_following_noise(self):
+    def test_height_drift_does_not_move_alignment_reference(self):
         self.guide()
-        self.lock((.08, 0., 0.))
-        d = self.track(center=(.09, .01, .01), yaw=.04)
-        self.assertAlmostEqual(d.velocity[0], .08*self.g.p.xy_gain)
-        self.assertEqual(d.velocity[1:], (0., 0., 0.))
-        d = self.track(replace(NAV, x=.09, yaw=.04), center=None)
-        self.assertLess(d.velocity[0], 0.)  # reversed across fixed target
-        self.assertLess(d.velocity[3], 0.)
-        self.assertEqual(d.velocity[2], 0.)
-        self.assertAlmostEqual(d.height, 1.)
-
-    def test_no_false_stability_on_cached_pose(self):
-        self.guide()
-        self.lock()
-        pose_stamp = 1. + self.t
-        for _ in range(15):
-            d = self.track(pose_stamp=pose_stamp)
+        self.lock((.13, 0., 0.))
+        for i in range(169):
+            d = self.track(replace(NAV, z=1.+.00117*i))
+            self.assertEqual(d.reference[2], 1.)
             self.assertEqual(d.action, "ALIGN")
+        self.assertAlmostEqual(d.reference[0], .13)
+        self.assertAlmostEqual(d.height, 1.19656)
+
+    def test_no_false_stability_or_ramp_on_cached_pose(self):
+        self.guide()
+        self.lock()
+        t = 1. + self.t
+        for _ in range(15):
+            self.assertEqual(self.track(pose_stamp=t).action, "ALIGN")
         self.assertEqual(self.g.nav_count, 1)
-
-    def test_recovery_requires_distinct_matching_fixes(self):
-        self.guide()
-        self.lock()
-        self.assertEqual(self.track(yaw=.11).action, "HOLD")
-        self.assertEqual(self.track().action, "HOLD")
-        f = self.g.reviews[-1]
-        self.g.review(f, f.stamp, self.t)
-        self.assertEqual(len(self.g.reviews), 1)
-        self.assertEqual(self.track(center=None).action, "HOLD")
-        self.assertEqual(self.track().action, "ALIGN")
-        self.assertEqual(self.track(center=None, dt=.36).velocity, STOP)
-        self.assertEqual(self.track().action, "HOLD")
-        self.assertEqual(self.track().action, "ALIGN")
-
-    def test_landing_requires_current_low_observations_and_both_tolerances(self):
-        nav = replace(NAV, z=.63)
-        self.guide(nav)
-        self.lock(nav=nav)
-        for _ in range(10):
-            # Within the 45 mm identity gate but outside 30 mm handoff tolerance
-            self.assertEqual(self.track(nav, (.04, 0., 0.)).action, "SETTLE")
-        self.assertEqual(self.track(nav).action, "SETTLE")
-        self.assertEqual(self.track(nav, None).action, "SETTLE")
-        self.assertEqual(self.track(nav).action, "LAND")
-
-    def test_low_camera_loss_cannot_trigger_landing_on_a_timer(self):
-        nav = replace(NAV, z=.63)
-        self.guide(nav)
-        self.lock(nav=nav)
-        for _ in range(7):
-            self.assertEqual(self.track(nav).action, "SETTLE")
-        for _ in range(3):
-            self.assertEqual(self.track(nav, None).action, "SETTLE")
-        self.assertEqual(self.track(nav, None).action, "HOLD")
-
-    def test_height_hysteresis_keeps_small_rebound_in_settle(self):
-        self.guide()
-        self.lock()
         for _ in range(10):
             d = self.track()
         self.assertEqual(d.action, "DESCEND")
-        for height, expected in ((.646, "DESCEND"), (.644, "DESCEND"), (.629, "SETTLE"),
-                                 (.636, "SETTLE"), (.644, "SETTLE"), (.646, "ALIGN")):
-            d = self.track(replace(NAV, z=height))
-            self.assertEqual(d.action, expected)
-            if expected != "DESCEND":
-                self.assertEqual(d.velocity[2], 0.)
+        for _ in range(8):
+            self.assertEqual(self.track(pose_stamp=self.g.ref_stamp).reference, d.reference)
 
-    def test_min_codes_applies_to_reviews(self):
-        self.guide(min_codes=4)
+    def test_small_oscillation_no_stop_but_large_error_brakes_and_recovers(self):
+        self.guide()
         self.lock()
+        z = 1.
+        for i in range(13):
+            d = self.track(replace(NAV, x=.0551 if i % 2 else .0549, speed=.09, z=z))
+            if i >= 7:  # 3 XY steps to target plus 4 intervals of stable samples
+                self.assertEqual(d.action, "DESCEND")
+                self.assertAlmostEqual(z - d.reference[2], .014)
+            z = d.reference[2]
+        d = self.track(replace(NAV, x=.098, speed=.16, z=z))
+        self.assertEqual(d.action, "DESCEND")
+        d = self.track(replace(NAV, x=.115, z=z))
+        self.assertEqual((d.action, d.detail, d.reference), ("ALIGN", "xy", (0., 0., z, None)))
+        for _ in range(8):
+            d = self.track(replace(NAV, x=.095, z=z))
+            self.assertEqual(d.reference, (0., 0., z, None))
+        for _ in range(5):
+            d = self.track(replace(NAV, x=.075, z=z, yaw=.21))
+        self.assertEqual(d.action, "DESCEND")
+        self.assertIsNone(d.reference[3])
+        self.assertLess(d.reference[2], z)
+
+    def test_descent_lead_is_bounded_and_never_lands_on_setpoint_alone(self):
+        self.guide()
+        self.lock()
+        for i in range(160):
+            d = self.track(dt=.5)
+            self.assertGreaterEqual(d.reference[2], .85)
+            self.assertNotEqual(d.action, "LAND")
+        self.assertAlmostEqual(d.reference[2], .85)
+        self.assertEqual(d.action, "DESCEND")
+
+    def test_no_visual_stream_and_low_handoff_still_needs_stable_navigation(self):
+        nav = replace(NAV, z=.62)
+        self.guide(nav)
+        self.lock(nav=nav)
         for _ in range(10):
-            self.assertNotEqual(self.track(mask=13).action, "DESCEND")
-        self.assertEqual(self.g.hold_reason, "visual review expired")
+            d = self.track(replace(nav, x=.075))
+        self.assertEqual((d.action, d.detail), ("SETTLE", "final xy"))
+        for stale in (False, True):
+            d = self.track(replace(nav, tilt=.45), fresh=not stale)
+            self.assertEqual(d.action, "HOLD")
+            self.assertEqual(d.reference[:3], (0., 0., .62))
+        for _ in range(8):
+            self.assertNotEqual(self.track(nav).action, "LAND")
+        self.assertEqual(self.track(nav).action, "LAND")
+
+    def test_yaw_required_before_first_descent_only_even_after_recovery(self):
+        self.guide()
+        self.lock()
+        drift = replace(NAV, yaw=math.radians(9))
+        for _ in range(15):
+            d = self.track(drift)
+            self.assertEqual(d.action, "ALIGN")
+            self.assertEqual(d.detail, "yaw")
+        for _ in range(10):
+            d = self.track(replace(NAV, yaw=math.radians(1)))
+        self.assertEqual((d.action, d.reference[3]), ("DESCEND", None))
+        self.assertEqual(self.track(drift).action, "DESCEND")
+        self.assertEqual(self.track(drift, fresh=False).action, "HOLD")
+        for _ in range(60):
+            d = self.track(replace(drift, z=.63))
+            self.assertIsNone(d.reference[3])
+        self.assertEqual(d.action, "LAND")
+
+    def test_rebound_restarts_settle_timer_and_slow_required(self):
+        self.guide()
+        self.lock()
+        for i in range(37):
+            d = self.track(replace(NAV, z=max(.62, 1.-.014*i)))
+        self.assertEqual(d.action, "LAND")
+        self.assertEqual(self.track(replace(NAV, z=.68)).action, "DESCEND")
+        for _ in range(4):
+            self.assertEqual(self.track(replace(NAV, z=.64)).action, "SETTLE")
+        self.assertEqual(self.track(replace(NAV, z=.64, speed=.2)).detail, "speed")
+        for _ in range(4):
+            self.assertEqual(self.track(replace(NAV, z=.64)).action, "SETTLE")
+        self.assertEqual(self.track(replace(NAV, z=.64)).action, "LAND")
+
+    def test_no_rotating_xy_goal_with_offset_after_descent(self):
+        self.guide(outlet_xy_m=[.15, 0.])
+        self.lock((.15, 0., 0.))
+        for _ in range(9):
+            d = self.track()
+        self.assertEqual(d.action, "DESCEND")
+        d = self.track(replace(NAV, yaw=.4))
+        self.assertEqual((d.error, *d.reference[:2], d.reference[3]), (0., 0., 0., None))
+
+    def test_low_lock_still_aligns_yaw_before_direct_land(self):
+        nav = replace(NAV, z=.6)
+        self.guide(nav)
+        self.lock(yaw=.3, nav=nav)
+        for _ in range(20):
+            d = self.track(nav)
+            self.assertEqual(d.action, "ALIGN")
+        self.assertAlmostEqual(d.reference[3], .3)
+        for _ in range(9):
+            d = self.track(replace(nav, yaw=.3))
+        self.assertEqual(d.action, "LAND")
+        self.assertEqual(d.reference[2], .6)

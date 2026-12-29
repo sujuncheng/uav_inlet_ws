@@ -23,13 +23,13 @@ def report(board, settings, camera, image):
     result = estimate(board, camera, markers)
     cfg = settings.approach
     used = "".join(d for i, d in enumerate(DIRECTIONS) if result.mask & (1 << i))
-    if settings.station != board.station or len(used) < cfg.min_codes:
-        raise ValueError("站号或可见码数不满足任务配置")
+    if settings.station != board.station:
+        raise ValueError("站号不满足任务配置")
     dx, dy = result.center[:2] - np.asarray(cfg.outlet_xy_m)
     height = -result.center[2]
     print(f"{board.station}  有效码 {used}  角点重投影 RMS {result.rms:.2f} px")
     if len(used) < 4:
-        print("当前帧只够复核，首次锁定需要同帧四码。")
+        print("当前帧只够粗调，锁定需要同帧四码。")
     print(f"进料口相对机体原点  前 {result.center[0]*1000:+.1f} mm  "
           f"左 {result.center[1]*1000:+.1f} mm  下 {height*1000:.1f} mm")
     print(f"进料口相对当前投放口投影  前 {dx*1000:+.1f} mm  左 {dy*1000:+.1f} mm  "

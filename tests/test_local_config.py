@@ -158,6 +158,17 @@ class LocalConfigTest(unittest.TestCase):
         launch.assert_not_called()
         return shlex.split(out.getvalue().splitlines()[-1]) if error is None else out.getvalue()
 
+    def test_detector_only_does_not_reopen_camera_or_servo(self):
+        self.airframe()
+        cmd = self.check("--vision-only")
+        self.assertEqual(cmd[:3], ["roslaunch", "inlet_bringup", "vision.launch"])
+        self.assertIn("image:=/down/raw", cmd)
+        self.assertIn("info:=/down/info", cmd)
+        self.assertIn("optical_frame:=down_optical", cmd)
+        self.assertFalse(any(arg.startswith(("vehicle:=", "servo:=", "port:=")) for arg in cmd))
+        self.check("--vision-only", "--servo", error="--vision-only")
+        self.check("--vision-only", "--camera-only", error="--camera-only")
+
     def test_base_profile_is_the_only_runtime_camera_source(self):
         self.check(error="--vehicle")
         camera = self.airframe()

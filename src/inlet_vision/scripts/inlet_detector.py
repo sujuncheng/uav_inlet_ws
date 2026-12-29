@@ -44,6 +44,7 @@ class Detector:
         self.pending = None
         self.last_stamp = 0
         self.phase = 'MONITOR'
+        self.stop_requested = False
         self.stage = rospy.Subscriber('/inlet/phase', String, self.on_phase, queue_size=1)
         self.output = rospy.Publisher("/inlet/observation", InletObservation, queue_size=2)
         self.debug = rospy.Publisher("/inlet/debug_image", Image, queue_size=1)
@@ -56,7 +57,14 @@ class Detector:
         self.sync.registerCallback(self.enqueue)
 
     def on_phase(self, msg):
-        self.phase = msg.data[:12]
+        with self.condition:
+            self.phase = msg.data[:12]
+            # PAUSING/RESUMING can also lead to COARSE. Only TRACK guarantees
+            # a complete lock on both paths. Let the main thread shut ROS down.
+            if msg.data == "TRACK":
+                self.stop_requested = True
+                self.pending = None
+                self.condition.notify_all()
 
     def pose_cb(self, msg):
         if msg.header.frame_id != "map":
@@ -73,7 +81,7 @@ class Detector:
         # Do not block the camera transport while processing another frame.
         with self.condition:
             stamp = img.header.stamp.to_nsec()
-            if stamp > self.last_stamp:
+            if not self.stop_requested and stamp > self.last_stamp:
                 self.pending = (img, info)
                 self.last_stamp = stamp
                 self.condition.notify_all()
@@ -110,7 +118,7 @@ class Detector:
             image = self.bridge.imgmsg_to_cv2(img, desired_encoding="bgr8")
             # Avoid extra work on the way to the station. Small tags may only
             # decode in the second sampling even when the first read was empty.
-            markers = detect(image, self.board, retry_empty=self.phase in ("VISUAL", "COARSE", "TRACK"))
+            markers = detect(image, self.board, retry_empty=self.phase in ("VISUAL", "COARSE"))
             msg.camera_ready = True
             result = estimate(self.board, camera, markers, allow_framing=True)
             msg.center.x, msg.center.y, msg.center.z = result.center
@@ -127,6 +135,8 @@ class Detector:
             msg.reason = str(exc)[:160]
             if not msg.camera_ready:
                 rospy.logwarn_throttle(2, "[vision] %s", msg.reason)
+        if self.stop_requested:
+            return
         self.output.publish(msg)
         if image is not None and self.debug.get_num_connections():
             overlay = draw(image, self.board, camera, markers, result, msg.reason, self.phase)
@@ -137,11 +147,16 @@ class Detector:
     def run(self):
         while not rospy.is_shutdown():
             with self.condition:
+                if self.stop_requested:
+                    break
                 if self.pending is None:
                     self.condition.wait(timeout=0.1)
                     continue
                 pair, self.pending = self.pending, None
             self.process(*pair)
+        if self.stop_requested:
+            rospy.loginfo("[inlet] TRACK, map target locked, stopping inlet_detector")
+            rospy.signal_shutdown("landing target locked")
 
 
 if __name__ == "__main__":
