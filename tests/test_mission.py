@@ -5,14 +5,15 @@ import unittest
 
 from inlet_mission.guidance import Fix, Guidance, Nav
 from inlet_mission.mission import Mission, GROUND, AIR
-from inlet_mission.settings import Settings, Route
+from inlet_mission.settings import Settings, Route, servo_profile
 
-CFG = Settings.load(Path(__file__).resolve().parents[1] / "src/inlet_mission/config/mission.yaml")
+CFG = Settings.load(Path(__file__).resolve().parents[1] / "src/inlet_mission/config/mission.yaml").with_servo(
+    servo_profile(sim=True))
 
 
 class Rig:
     """Fake two independent clocks, controller receipts, FCU, camera and serial link."""
-    def __init__(self, cfg=CFG, count=1, servo=True):
+    def __init__(self, cfg=CFG, count=1, servo=True, manual_start=False):
         self.t = 10.
         self.servo = servo
         self.ctrl, self.armed, self.ground = "HOVER", True, AIR
@@ -22,7 +23,7 @@ class Rig:
         self.mask = 15
         self.cmds = []
         route = Route([(0., 0., 0.62, None)]*count, "map", 5., 10., 20.)
-        self.m = Mission(route, cfg, self.t, 54321)
+        self.m = Mission(route, cfg, self.t, 54321, manual_start=manual_start)
 
     def step(self, dt=0.1, *, accepted=True, reached=True, arrived=True, camera=True, skip=(),
              links=True, servo=None, speed=0., clock=None):
@@ -36,7 +37,8 @@ class Rig:
             m.controller("state", self.ctrl, now)
             m.controller("ready", flight, now)
         if "fcu" not in skip:
-            m.fcu(True, self.armed, "OFFBOARD" if flight or self.ctrl == "PAUSED" else "AUTO.LAND",
+            mode = "POSCTL" if self.ctrl == "WAIT_OFFBOARD" else "AUTO.LAND"
+            m.fcu(True, self.armed, "OFFBOARD" if flight or self.ctrl == "PAUSED" else mode,
                   ros, ros, now)
         if "ground" not in skip:
             m.ground(self.ground, ros, ros, now)
@@ -113,6 +115,53 @@ class Rig:
 
 
 class TestMission(unittest.TestCase):
+    def test_physical_waits_for_pilot_without_using_equipment_timeout(self):
+        r = Rig(manual_start=True)
+        r.armed, r.ctrl, r.ground = False, "WAIT_OFFBOARD", GROUND
+        for _ in range(100):
+            self.assertIsNone(r.step())
+        self.assertTrue(r.m.waiting_for_pilot)
+        self.assertEqual(r.m.phase, "WAIT")
+        self.assertFalse(r.cmds)
+        r.armed = True
+        self.assertIsNone(r.step())
+        r.ctrl = "HOVER"
+        self.assertEqual(r.step().kind, "POSE")
+        self.assertEqual(r.m.phase, "ROUTE")
+
+    def test_physical_refuses_already_armed_and_missing_devices_still_time_out(self):
+        r = Rig(manual_start=True)
+        self.assertIsNone(r.step())
+        self.assertIn("解锁", r.m.reason)
+        r = Rig(manual_start=True)
+        r.armed, r.ctrl, r.ground = False, "WAIT_OFFBOARD", GROUND
+        for _ in range(60):
+            self.assertIsNone(r.step(camera=False))
+        self.assertIn("startup timeout", r.m.reason)
+        self.assertFalse(r.m.waiting_for_pilot)
+        self.assertFalse(r.cmds)
+
+    def test_physical_hover_can_arrive_before_the_armed_heartbeat(self):
+        r = Rig(manual_start=True)
+        r.armed, r.ctrl, r.ground = False, "WAIT_OFFBOARD", GROUND
+        self.assertIsNone(r.step())
+        r.ctrl = "HOVER"
+        self.assertIsNone(r.step(skip=("fcu",)))
+        r.armed = True
+        self.assertIsNone(r.step(links=False))
+        self.assertEqual(r.step().kind, "POSE")
+
+    def test_physical_fcu_disconnect_invalidates_the_pilot_gate(self):
+        r = Rig(manual_start=True)
+        r.armed, r.ctrl, r.ground = False, "WAIT_OFFBOARD", GROUND
+        self.assertIsNone(r.step())
+        self.assertTrue(r.m.waiting_for_pilot)
+        self.assertIsNone(r.step(dt=3., skip=("fcu",)))
+        self.assertFalse(r.m.waiting_for_pilot)
+        r.armed, r.ctrl = True, "HOVER"
+        self.assertIsNone(r.step())
+        self.assertEqual(r.m.phase, "FAILED")
+
     def test_landing_only_never_commands_a_servo_even_if_present(self):
         for connected in (False, True):
             with self.subTest(connected=connected):

@@ -1,7 +1,32 @@
 """Validate the entire site profile before creating any command publisher."""
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
+from pathlib import Path
+import sys
+from typing import Optional
 
 from inlet_vision.config import code_count, number, read_yaml, station_id
+from inlet_vision.config_paths import base_workspace
+
+
+def servo_profile(*, vehicle=None, sim=False, snapshot=None):
+    """Only base owns actuator calibration. A SITL run can replay its archived copy."""
+    base = base_workspace()
+    source = base / "src/uav_servo/src"
+    if source.is_dir() and str(source) not in sys.path:
+        sys.path.insert(0, str(source))
+    try:
+        from uav_servo.configuration import load_servo_config, validate_servo
+    except ImportError as exc:
+        raise ValueError("请更新 uav_base_ws 的 uav_servo，并核对 UAV_BASE_WS") from exc
+    if sim:
+        if vehicle is not None:
+            raise ValueError("仿真不能指定实机舵机档案")
+        path = (Path(snapshot) / "servo.yaml" if snapshot is not None
+                else base / "src/uav_servo/config/simulation.yaml")
+        return validate_servo(read_yaml(path), simulated=True)
+    if not vehicle or snapshot is not None:
+        raise ValueError("实机舵机需要指定底座机体档案 --vehicle")
+    return load_servo_config(base / Path(vehicle).expanduser())
 
 
 @dataclass(frozen=True)
@@ -73,14 +98,17 @@ class Release:
     capture_radius_m: float
     max_rebound_m: float
     landed_max_height_m: float
-    angles_deg: list
-    ack_timeout_s: float
+    # Derived at launch from the selected base profile, never set by mission.yaml.
+    angles_deg: Optional[list] = None
+    ack_timeout_s: Optional[float] = None
 
     def __post_init__(self):
         number(self.post_disarm_delay_s, "post_disarm_delay_s")
         number(self.capture_radius_m, "release.capture_radius_m")
         number(self.max_rebound_m, "max_rebound_m")
         number(self.landed_max_height_m, "landed_max_height_m")
+        if self.angles_deg is None and self.ack_timeout_s is None:
+            return
         number(self.ack_timeout_s, "ack_timeout_s")
         if (not isinstance(self.angles_deg, list) or len(self.angles_deg) not in (3, 6)
                 or any(type(a) is not int or not 0 <= a <= 180 for a in self.angles_deg)):
@@ -93,8 +121,8 @@ class Settings:
     station: str
     approach: Approach
     release: Release
+    release_enabled: bool
     sim_auto_start: bool = True
-    release_enabled: bool = True  # Older profiles require the full servo interlock.
 
     def __post_init__(self):
         if type(self.physical_verified) is not bool:
@@ -107,9 +135,23 @@ class Settings:
         if self.release.capture_radius_m < self.approach.final_xy_tolerance_m:
             raise ValueError("pusher capture radius smaller than handoff tolerance")
 
+    def with_servo(self, profile):
+        if not self.release_enabled:
+            raise ValueError("禁止为已关闭投放的任务绑定舵机")
+        angles = list(profile["idle_deg"])
+        angles[profile["channel"]] = profile["open_deg"]
+        return replace(self,
+                       approach=replace(self.approach, outlet_xy_m=profile["position_flu_m"][:2]),
+                       release=replace(self.release, angles_deg=angles, ack_timeout_s=profile["ack_timeout_s"]))
+
     @classmethod
     def load(cls, path):
         params = read_yaml(path)
+        if "release_enabled" not in params:
+            raise ValueError("请在 mission.yaml 明确设置 release_enabled")
+        if "outlet_xy_m" in params["approach"] or {"angles_deg", "ack_timeout_s"} & params["release"].keys():
+            raise ValueError("请从 mission.yaml 删除 outlet_xy_m、angles_deg、ack_timeout_s，"
+                             "在底座机体的 servo/servo.yaml 维护舵机参数")
         # Accept previously validated local profiles without treating their
         # old post-lock visual options as flight-control parameters.
         approach = params["approach"]
@@ -119,7 +161,7 @@ class Settings:
             old = approach.pop("review_frames")
             if type(old) is not int or not 2 <= old <= 120:
                 raise ValueError("invalid legacy review_frames")
-        params["approach"] = Approach(**approach)
+        params["approach"] = Approach(outlet_xy_m=[0., 0.], **approach)
         params["release"] = Release(**params["release"])
         return cls(**params)
 

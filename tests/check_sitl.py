@@ -10,7 +10,7 @@ import sys
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/inlet_vision/src"))
-from inlet_vision.config_paths import config_path  # noqa: E402
+from inlet_vision.config_paths import base_workspace, config_path  # noqa: E402
 
 
 def verify_camera(folder, data, config):
@@ -129,13 +129,17 @@ def verify(path):
                                                  (folder / "platform.log").read_text())
         checks["map descent without vision"] = ("[inlet] DESCEND " in log and "[inlet] HOLD " not in log
                                                 and "phase=LANDING" in log)
-    enabled = mission.get("release_enabled", True)
+    enabled = mission["release_enabled"]
     checks["release mode"] = data.get("release_enabled", True) is enabled
     if enabled:
+        source = folder / "servo.yaml" if current_run else base_workspace() / "src/uav_servo/config/simulation.yaml"
+        profile = yaml.safe_load(source.read_text())
+        angles = list(profile["idle_deg"])
+        angles[profile["channel"]] = profile["open_deg"]
         checks["pusher"] = (data["ground_delay_s"] is not None and
                             data["ground_delay_s"] >= mission["release"]["post_disarm_delay_s"] - 0.05)
         checks["servo"] = (data["commands"] == 1 and data["protocol_ok"] and
-                           data["angles_deg"] == mission["release"]["angles_deg"])
+                           profile["port"] == "simulated" and data["angles_deg"] == angles)
     else:
         checks["no release"] = (data["commands"] == 0 and data["angles_deg"] == []
                                 and data["ground_delay_s"] is None and data["protocol_ok"] is None

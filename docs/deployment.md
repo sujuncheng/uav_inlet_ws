@@ -19,18 +19,15 @@ bash init_local_config.sh --show     # 查看实际路径，不修改文件
 
 实机码板按 50 mm 码体、170 mm 对侧中心距设置。仿真纹理使用同一组编码，几何尺寸由仿真配置单独决定。不要把仿真配置直接覆盖到实机目录。
 
-## 指定底座相机档案
+## 指定底座机体档案
 
-在 `config/local/sensors.yaml` 指定与底座定位相同的机体。以 `uav_360` 为例，保留本机的舵机端口、波特率和开关。
+`config/local/sensors.yaml` 只保留一个字段。以已经在底座建档的 MID360 机体为例。
 
 ```yaml
 vehicle: config/vehicles/uav_360
-servo: false
-port: ""
-baud: 57600
 ```
 
-`vehicle` 可以是绝对路径，或相对 `UAV_BASE_WS`（默认 `~/uav_base_ws`）的目录。传感器脚本、视场与照片检查、台架脚本都可用 `--vehicle` 覆盖本次选择。不会猜测第一架机体。未指定机体时，只有单独取图和扫码可使用底座包内调试设置。
+`vehicle` 可用绝对路径或相对 `UAV_BASE_WS`（默认 `~/uav_base_ws`）的路径。`--vehicle` 可覆盖本次选择。启动器把同一机体交给底座平台、相机、可选舵机和任务。留空只可用底座包内默认相机做未标定扫码，或离线解码照片。
 
 底座的 `config/vehicles/<机体>/camera/` 定义了下列文件。
 
@@ -42,14 +39,14 @@ baud: 57600
 
 按底座的 `src/uav_cam/README.md` 完成相机标定。程序遵循底座 `calibration_file` 和 `extrinsics_file` 的路径规则，`auto` 指向同目录的对应文件。只在底座维护，标定后重启相机相关进程。实机定位需要启用 `publish_tf` 并使用 `base_frame: base_link`。分辨率不匹配、缺内参或下视安装位姿无效时，先修正所选档案。
 
-**旧版迁移** 先备份现场配置。初始化脚本只补缺失文件，已有 `sensors.yaml` 需自行添加 `vehicle`。旧相机字段和 `config/local/camera.yaml` 不再参与定位。检查时不需要连接相机或启动 ROS。
+### 从旧版迁移
 
-```bash
-cd ~/uav_inlet_ws
-bash start_sensors.sh --check --no-servo
-# 也可以单次指定
-bash start_sensors.sh --check --vehicle config/vehicles/uav_360 --no-servo
-```
+先备份两边的机体和本地配置。初始化不会改写已有文件，旧舵机字段会导致预检失败。
+
+1. 把 `sensors.yaml` 精简为上面的 `vehicle`。删除原有 `servo`、`port`、`baud` 和采集参数，旧的 inlet `camera.yaml` 不参与读取。
+2. 从 `mission.yaml` 删除 `approach.outlet_xy_m`、`release.angles_deg`、`release.ack_timeout_s`。保留并明确填写顶层 `release_enabled`、`physical_verified`、航线、视觉约束和推杆延时。
+3. 若启用投放，按[投放配置](#选择是否投放)填写底座的 `servo/servo.yaml`。舵机通道和角度按实测重新核对。若关闭投放，则可以不建舵机档案。
+4. 在两个工作空间分别更新并编译。实机和台架均可先在 inlet 中用 `--check` 检查文件。检查不启动 ROS Master、不打开设备，无法确认设备在线或机构到位。
 
 ## 现场待测参数
 
@@ -59,16 +56,16 @@ bash start_sensors.sh --check --vehicle config/vehicles/uav_360 --no-servo
 |---|---|---|
 | 进料口外径或长宽、四周有效贴码区域、推杆扫过区域 | 两轴白边之间净宽约 100.95 mm，整板包络约 239.05 × 239.05 mm | `board.yaml` 中码体边长和 U/D、L/R 各自的半间距。先检查白边、开口和行程互不干涉 |
 | 原始图像分辨率、内参与畸变、光心位置和方向 | 1920 × 1080，光心在机体原点前方 90 mm、下方 110 mm | 底座机体的 `camera/` 目录，实拍核对方向 |
-| 机体原点到舵机出口的水平偏移、期望进场航向 | 前 0、左 0，机头朝 U | `approach.outlet_xy_m` 和 `yaw_offset_deg`。出口偏移填写米，航向偏移填写度 |
+| 机体原点到舵机出口的水平偏移、期望进场航向 | 前 0、左 0，机头朝 U | 底座 `servo/servo.yaml` 的 `position_flu_m` 以米为单位，inlet 的 `approach.yaw_offset_deg` 以度为单位 |
 | 末点高度、可用视场、接触后机体原点到码平面的高度 | 示例末点地图 Z 为 1 m，交接时距码面 0.62 m，落地后高度上限 0.35 m | `waypoints.yaml`、`approach.handoff_height_m` 和 `release.landed_max_height_m`。实测落地高度需计入起落架和码板高差 |
 | 推杆能可靠收拢的最小半径、从飞控上锁到推杆完全停稳的最长时间 | 0.15 m，至少 5 s | `release.capture_radius_m` 和 `post_disarm_delay_s`。从不同初始位置多次计时，减小可接受半径、给最慢时间留余量 |
-| 固件通道数、供电、串口、初始和投放角度 | 3 路，投放示例为 `[145, 90, 90]` | `release.angles_deg` 须按固件提供全部 3 或 6 路。拆桨、卸载后逐路核验机械限位和动作方向 |
+| 固件通道数、供电、串口、初始和投放角度 | 3 路，投放示例为 `[145, 90, 90]` | 底座 `idle_deg` 须按固件提供全部 3 或 6 路，`channel` 选择投放通道。拆桨、卸载后逐路核验机械限位和动作方向 |
 
 **延时无法判断机构卡滞。** 平台应在无人机已落地且锁桨后再执行校位。若机构必须保证到位才能投放，后续应将推杆到位信号接入投放条件。当前版本只假定经过设定时间后已完成校位。
 
 ## 环境
 
-基准为 Ubuntu 20.04、ROS 1 Noetic、Python 3.8。底座须提供 `uav_ctrl/cmd_pose_ref` 连续位置订阅，实机还需要 `uav_cam.configuration.read_intrinsics` 和 `raw_only`。若出现“base 缺少 /uav_ctrl/cmd_pose_ref”，应确认已经落地锁桨，再更新、编译并重启底座控制器。旧二进制仅重启 inlet 无法使用新接口。本项目以 Catkin 叠加方式加载底座，不重复编译或复制 Livox、FAST-LIO、MAVROS 配置和飞控控制器。Linux 源码包只含本项目源码、文档和印刷件，底座、设备配置与 PX4 源码需另备。
+基准为 Ubuntu 20.04、ROS 1 Noetic、Python 3.8。底座须提供 `uav_ctrl/cmd_pose_ref` 连续位置订阅，实机还需要 `uav_cam.configuration.read_intrinsics` 和 `raw_only`。启用投放时需要底座 `uav_servo.configuration`，仿真用到 `src/uav_servo/config/simulation.yaml`。若出现“base 缺少 /uav_ctrl/cmd_pose_ref”，应确认已经落地锁桨，再更新、编译并重启底座控制器。旧二进制仅重启 inlet 无法使用新接口。本项目以 Catkin 叠加方式加载底座，不重复编译或复制 Livox、FAST-LIO、MAVROS 配置和飞控控制器。Linux 源码包只含本项目源码、文档和印刷件，底座、设备配置与 PX4 源码需另备。
 
 1. 按底座 README 安装相应依赖。仿真可先在底座执行 `bash build.sh sim`。实机按底座要求标定 Livox 和飞控 IMU，执行 `bash build.sh full`。如底座不在 `~/uav_base_ws`，设置 `export UAV_BASE_WS=/实际路径/uav_base_ws`。
 2. 在目标机检出经过验证的 Git 版本到 `~/uav_inlet_ws`。有远端时可用 `git clone <仓库地址> ~/uav_inlet_ws`，随后进入目录执行 `git checkout --detach <已验证的提交号>`。离线部署也可将[源码包](validation.md#打包和校验)解到空目录。每台机器独立构建，`build/`、`devel/`、`install/` 包含本机路径，不跨机器复用。
@@ -87,7 +84,7 @@ source devel/setup.bash
 bash tests/run_offline.sh
 ```
 
-仿真和虚拟串口测试还需 `util-linux`、`iproute2`、`python3-serial`，以及允许普通用户创建用户、网络和进程命名空间的 Linux 内核。启动 SITL 还需已编译 Gazebo Classic 插件的 PX4 和底座仿真包。通过 `PX4_ROOT` 设置 PX4 目录。若仅部署飞行任务，不需要在机载端启动仿真。可用 `bash build.sh install` 验证安装目录。根目录脚本使用 devel，安装后的程序可按文末的 rosrun 方式运行。
+仿真和虚拟串口测试还需 `util-linux`、`iproute2`、`python3-serial`，以及允许普通用户创建用户、网络和进程命名空间的 Linux 内核。启动 SITL 还需已编译 Gazebo Classic 插件的 PX4 和底座仿真包。通过 `PX4_ROOT` 设置 PX4 目录。若仅部署飞行任务，不需要在机载端启动仿真。可用 `bash build.sh install` 验证安装目录。根目录的实时启动入口自动加载 `devel/setup.bash`。
 
 ### Linux 工作区与仿真
 
@@ -103,23 +100,28 @@ bash start_sim.sh --headless
 
 Gazebo 仿真需要 `ros-noetic-gazebo-ros`、`ros-noetic-gazebo-plugins`、可用的 WSLg 或 X/GLX 显示。`--view` 还需要 `ros-noetic-rqt-image-view`。若 `DISPLAY` 为空或 `xdpyinfo` 不可用，先恢复图形环境。无窗口模式仍由 Gazebo 的相机渲染图像。首次启动前确认 PX4 的 `iris_downward_depth_camera`、`depth_camera` 和 `iris_vision` 模型存在。启动器校验 RGB 和 CameraInfo 发布者及第一组同步观测，失败时查本轮 `platform.log`。相机 K、D 与发布者会记录到 `camera.json`。通过共享启动器提供的看图参数观察私有网络内的图像。
 
-## 未标定时单独取图
+## 单独测试视觉
 
-先关闭占用同一相机的 `vision_bench.py` 或其他采集程序。在工作空间根目录运行，无需启动飞控、雷达和任务。
+在 inlet 根目录运行下列命令之一。实时模式启动底座 `/uav_cam_node` 和 `/inlet_preview`。不依赖 map 位姿，不启动雷达、MAVROS、控制器或舵机，也不发布任务用的 `/inlet/observation`。
 
 ```bash
 cd ~/uav_inlet_ws
-bash start_sensors.sh --camera-only
+bash start_vision.sh --check
+bash start_vision.sh
+bash start_vision.sh --device 0 --size 1280 720
+bash start_vision.sh --level --headless --frames 60 --save
+bash start_vision.sh --headless --photo docs/images/low_raw.png
 ```
 
-脚本只启动底座 `uav_cam`，读取所选档案的设备和采集参数。此时 `raw_only:=true` 禁用内外参、相机 TF 和矫正图，`CameraInfo.K[0] = 0` 属正常现象。不会读取码板、启动定位或舵机。可加 `--size 1280 720` 临时改分辨率，或加 `--check` 只打印命令。切换模式前先停掉占用同一相机的进程。
-
-另开终端检查图像。无桌面时用 `rostopic hz /usb_cam/image_raw` 查看发布频率。
+- 默认只解码并统计识码率。此时底座相机使用 `raw_only:=true`，不附加标定和 TF，`CameraInfo.K[0] = 0` 正常。支持临时指定 `--size` 和 `--device`。
+- 固定在水平台架上后加 `--level`，使用该机体的相机内外参估算相对机体原点的偏移、高度和方向。设备和分辨率须与标定一致。该估算假定机身水平，无法替代飞行时的同步位姿。
+- 窗口按 S 保存原图和标注图到 `tmp/`，按 Q 或 Esc 退出。无桌面时自动进入终端模式。用 `--frames N` 限制帧数，用 `--save` 保存最后一帧。加 `--photo` 直接处理照片，不启动 ROS 或相机。
+- 可另开终端查看下列话题。原图话题采用底座机体的 `image_topic`，默认值为 `/usb_cam/image_raw`。预览只处理最新一帧。实机任务启动前请退出预览以释放相机。
 
 ```bash
-cd ~/uav_inlet_ws
 source devel/setup.bash
-rosrun rqt_image_view rqt_image_view /usb_cam/image_raw
+rosrun rqt_image_view rqt_image_view /inlet/debug_image
+rostopic hz /usb_cam/image_raw
 ```
 
 ## 码板与相机
@@ -136,12 +138,12 @@ python3 tests/check_print.py
 
 制码和印刷检查默认使用 `config/local/board.yaml`，缺少时使用包内 FI675 实机模板。打印时按 A4 原尺寸输出，测量页脚 50 mm 标尺。本机码板配置不会随 Git 提交。使用自定义码板时，可用 `--markers` 和 `--pdf` 把生成物写到单独目录，保留仓库原有印刷件。
 
-Gazebo 仿真单独使用 [FI675 码板](../src/inlet_bringup/config/board.yaml)、[近孔纹理](../src/inlet_bringup/models/inlet_labels/materials/textures) 和[三点航线](../src/inlet_bringup/config/waypoints.yaml)。`check_view.py --sim` 和 `check_photo.py --sim` 会读取这些仿真参数。实拍检查与传感器启动默认读取实机码板。`vision_bench.py` 仍兼容 `--fi675`，与省略该参数时一样，读取实机尺寸。
+Gazebo 仿真单独使用 [FI675 码板](../src/inlet_bringup/config/board.yaml)、[近孔纹理](../src/inlet_bringup/models/inlet_labels/materials/textures) 和[三点航线](../src/inlet_bringup/config/waypoints.yaml)。`check_view.py --sim` 和 `check_photo.py --sim` 会读取这些仿真参数。实拍检查与传感器启动默认读取实机码板。`start_vision.sh --fi675` 额外核对站号，默认使用实机几何。
 
 **实测安装。** 相机固定朝下，二维码在同一水平面。相机标定分辨率、对焦和采集模式应与运行时一致。用底座 `uav_cam` 支持的 ROS 相机 YAML 文件，包含宽高、K、D、R、P。此节点处理原始、未预先去畸变的图像，支持 `plumb_bob` 和 `rational_polynomial`。鱼眼等其他模型需要先提供对应的正确整流与标定链路。
 
 - 平移单位米，`base_link` 是前 X、左 Y、上 Z。传给 `uav_cam` 的 `mount_xyz_q` 表示 `base_link → camera_link`，顺序为 `x y z qx qy qz qw`。后面的光学转换由底座相机节点发布。机身水平、图像上边朝机头、光心位于机体原点前方 108 mm、下方 10 mm 的**仿真示例**为 `0.108 0 -0.010 0 0.70710678 0 0.70710678`。不要把光学帧的旋转再乘一次。
-- `approach.outlet_xy_m` 表示机体原点到舵机投放口的前、左分量。例如口在前方 50 mm、右方 20 mm 时填 `[0.05, -0.02]`。相机平移单独由 TF 处理，不在这里重复补偿。
+- 启用投放时，水平对准采用底座 `position_flu_m` 的前、左分量。例如出口在原点前方 50 mm、右方 20 mm、下方 120 mm，填 `[0.05, -0.02, -0.12]`。第三项不改变着陆交接高度。相机平移单独由 TF 处理。关闭投放时按机体原点对准。
 - `align_yaw: true` 时机头对准 U，再加 `yaw_offset_deg`，逆时针为正。若推杆机构允许保留末点机头朝向，可改为 false。若相机装在活动云台上，必须提供图像时刻的实际 TF。
 - `map` 是 MAVROS 融合定位坐标，非相机坐标。末点的 `z` 是该坐标系内的位置。检查时所说的高度是 `base_link` 高于码板平面的垂直距离。平台抬高时需相应提高末点。
 
@@ -168,17 +170,6 @@ python3 tools/check_photo.py --photo config/local/raw.png --output tmp/bench.png
 
 输出中红十字为进料口中心，绿色箭头指向 U。读数给出进料口相对机体原点以及**相对当前投放口投影**的水平偏移。前、左为正，后、右为负。把整块板向前移动 100 mm，前向读数应相应增大。再向右移动，左向读数应减小。把 U 向机头左侧转动，角度应增大。若数值、大小或正负号有误，先检查坐标系、贴码顺序、打印比例和标定。该工具针对水平静态姿态，飞行中则由识别节点使用图像时刻的实际位姿。
 
-### 直接用 USB 相机检查
-
-先关闭其他取图进程。下列命令各自单独运行。仅解码可临时指定 `--size` 和 `--device`。加 `--level` 时必须与所选底座档案的设备和标定分辨率一致。
-
-```bash
-python3 vision_bench.py --headless --frames 60
-python3 vision_bench.py --level --headless --frames 60
-# 从文件复测，不打开相机
-python3 vision_bench.py --level --headless --photo config/local/raw.png
-```
-
 ### 联合定位原理
 
 识别器用 ZBar 在同一画面提取多个二维码。编号严格匹配，复读只使用同一帧。忽略无关码，重复编号、边长过小、被裁切或几何不一致的已知码会使该帧无效。在 `VISUAL` 和 `COARSE` 中，原图完全没读出目标码也会放大同一帧重试一次。一次只选一组完整的解码结果。两张同站号的不同码就能估计粗调方向。三码也只用于粗调。**锁定必须使用同帧识别出的 UDLR 四码**。`board.yaml` 中的 `min_codes` 用于普通识别输出，不会放宽锁定要求。
@@ -191,11 +182,11 @@ python3 vision_bench.py --level --headless --photo config/local/raw.png
 
 **两码或三码先居中。** 两帧同站号、几何一致的粗定位结果可触发 `COARSE`。相邻码和相对码均可。程序通过实际码心和角点求出码板中心与方位，用图像时刻的机体位置和相机光轴在码面上的交点计算水平修正。上限同时受 `max_xy_mps` 和 `coarse_max_xy_mps` 约束。这个阶段垂直速度、偏航角速度均为零。少于两码、相互矛盾或观测过期，就停止粗调并等待新观测，不做盲搜。先看到完整四码时直接跳过该阶段。
 
-水平台架使用 `python3 vision_bench.py --level` 检查。两码或三码时的 `FRAMING` 给出让镜头居中的水平位移估计，`F` 表示前，`L` 表示左，单位 mm。四码图像的 `LEVEL` 给出进料口相对机体的几何估计。无标定的纯解码模式不计算位移。
+水平台架使用 `bash start_vision.sh --level` 检查。两码或三码时的 `FRAMING` 给出让镜头居中的水平位移估计，`F` 表示前，`L` 表示左，单位 mm。四码图像的 `LEVEL` 给出进料口相对机体的几何估计。无标定的纯解码模式不计算位移。
 
 **四码锁定。** 合格的四码帧至少 5 帧、跨度至少 0.65 秒，逐对检查中心三维距离和 U 方向差。每帧采集到接收的时延、有效采样之间的采集时间差和接收时间差分别受 `observation_max_age_s` 限制，默认 0.35 秒。少量缺码不加入平均，也不刷新有效时间。中心取均值，航向取圆周均值。每轮只打印一次 `LOCK map=(x, y, z) U=... frames=...`。这里的 z 是局部地图中码平面的高度，可能与尺量台高不同。
 
-锁定后不再接收图像作为控制依据。进入 `TRACK` 时，`inlet_detector` 正常退出，原图仍由相机发布。任务按最新 `/mavros/local_position/pose` 和速度反馈计算指令。目标机头为 U 方向加 `yaw_offset_deg`，关闭 `align_yaw` 则保持末点航向。目标机体 XY 为锁定中心减去按目标航向旋转的投放口偏移。相机安装偏移由视觉节点处理，不能再填进 `outlet_xy_m`。下降高度按当前机体 z 减锁定码面 z 计算。不要把码面 z 当作飞行航点。
+锁定后不再接收图像作为控制依据。进入 `TRACK` 时，`inlet_detector` 正常退出，原图仍由相机发布。任务按最新 `/mavros/local_position/pose` 和速度反馈计算指令。目标机头为 U 方向加 `yaw_offset_deg`，关闭 `align_yaw` 则保持末点航向。目标机体 XY 为锁定中心减去按目标航向旋转的投放口偏移。相机安装偏移由视觉节点处理，不要重复计入舵机的 `position_flu_m`。下降高度按当前机体 z 减锁定码面 z 计算。不要把码面 z 当作飞行航点。
 
 升级前备份 `config/local/mission.yaml`。原有 `xy_tolerance_m` 和 `final_xy_tolerance_m` 仍然生效，若沿用 0.055 和 0.030 两个旧值仍有可能长时间等待。对照下表修改这两个字段。旧文件中 `approach.min_codes` 和 `approach.review_frames` 仅作兼容读取，不再参与飞行控制。下表中的新参数省略时采用模板默认值，可放在 `approach` 下。无需重建本地配置。
 
@@ -225,16 +216,26 @@ python3 vision_bench.py --level --headless --photo config/local/raw.png
 
 ## 选择是否投放
 
-在 `config/local/mission.yaml` 顶层选择本次任务，在 `config/local/sensors.yaml` 决定是否由传感器脚本启动串口桥。两个开关独立，修改后重启对应进程。
+`config/local/mission.yaml` 顶层的 `release_enabled` 同时控制舵机启动和投放。必须显式填写布尔值。
 
-| 用途 | `mission.yaml` | `sensors.yaml` | 正常着地上锁后 |
-|---|---|---|---|
-| 只飞航点、视觉对准和降落 | `release_enabled: false` | `servo: false` | 直接完成，无延时、无投放、无 ACK |
-| 完整投放 | `release_enabled: true` | `servo: true`，填写对应串口和波特率 | 等待推杆，发送一次命令，再等匹配的 ACK |
+| 配置 | 实机启动 | 正常着地上锁后 |
+|---|---|---|
+| `false` | 不读取舵机档案，不启动串口桥，不注册舵机命令或 ACK，按机体原点对准 | 直接完成 |
+| `true` | 从所选机体读取舵机档案，启动串口桥，等待唯一的命令接收端和回执发布端 | 等待推杆，发送一次命令，等待同 ID 的 ACK |
 
-模板和未指定 `release_enabled` 的旧配置沿用完整投放。只改 `servo: false` 不会关闭任务的投放要求。桥接程序单独启动时无需重复启动。启用投放时，实机任务会在创建指令发布器前检查 `/uav_servo/command` 接收端和唯一的 `/uav_servo/ack` 发布端，缺失即报错退出。此项只检查 ROS 连接，不能证明机械机构可用。
+**关闭投放仍会真实飞行。** 两种模式都要核验相机、定位、航线、控制权和落地上锁。`release` 中的收拢半径、反弹和着地高度限制仍参与落地检查。平台自行控制推杆，inlet 仅计时。
 
-**禁用投放仍会真实飞行。** 两种模式都要核验相机、定位、航线、控制权、着陆与上锁。保留 `release` 配置，其中收拢半径、反弹及着地高度仍参与落地检查。禁用投放时，任务不注册舵机命令发布器或 ACK 订阅器，也不控制外部推杆。
+实机只读取底座的 `config/vehicles/<机体>/servo/servo.yaml`。旧机体缺少该目录时，在底座运行一次 `python3 scripts/vehicle.py init-servo config/vehicles/uav_360`。按实测填写后用 `python3 scripts/vehicle.py servo config/vehicles/uav_360` 验证。新建档案中的空偏移和通道 -1 会被拒绝。
+
+| 底座字段 | 用途 |
+|---|---|
+| `port`、`baud` | 舵机板串口和波特率，不能与飞控共用 |
+| `position_flu_m` | 投放口相对机体原点的实测前、左、上三轴偏移，单位 m |
+| `idle_deg`、`channel`、`open_deg` | 一次写入全部 3 或 6 路。复制待机角数组，只把从 0 起算的投放通道替换为打开角 |
+| `closed_deg` | 底座档案的关闭角，必须与打开角不同。本任务不会自动发送关闭或复位命令 |
+| `ack_timeout_s` | 等待板端 ID 回执的时限。超时不重发，回执只证明固件写入 |
+
+仿真开启投放时只读底座的 `src/uav_servo/config/simulation.yaml`，端口必须为 `simulated`。本轮副本在 `logs/sitl_*/servo.yaml`，不会读取机体实测串口。
 
 ## 机体配置和启动顺序
 
@@ -246,58 +247,28 @@ bash init_local_config.sh --show
 ```
 
 1. 在 `config/local/waypoints.yaml` 填写场地航点，最后一个点落在码板上方。实机模板先爬升，再向前 1.5 m、向左 2 m。按实际地图原点、平台高度和可飞范围核对三点坐标。若使用 `takeoff`，相对量由底座的 `relative_*` 配置决定。视觉速度始终为 map 坐标。
-2. 在 `config/local/mission.yaml` 填写投放口偏移、相机允许的高度范围、航向、控制速度、容差及站号。用推杆收拢能力扣除余量后设置 `release.capture_radius_m`。按实际起落架和进料口平面高差设置 `landed_max_height_m`。实测最慢校位时间并留余量，设置 `post_disarm_delay_s`。当前没有推杆反馈，卡滞不能靠计时发现。
-3. 启用投放时，使用底座 `uav_servo/firmware` 下匹配 3 路或 6 路的固件。先拆桨、断开负载，核对固件上电 90° 姿态、机械限位、供电、串口和通道顺序。可用底座 `servo_test_3ch.py` 或 `servo_test_6ch.py` 单独台架检查，退出测试工具后才能运行任务。将所有通道的实际投放角写入 `angles_deg`，未动作通道也必须明确指定。
-4. 确认飞控降落和自动上锁配置，检查 `/mavros/extended_state` 确实报告着陆状态。参阅 [PX4 多旋翼降落模式](https://docs.px4.io/main/en/flight_modes_mc/land) 和 [MAVLink 着陆状态](https://mavlink.io/en/messages/common.html#MAV_LANDED_STATE)。本程序不写入飞控参数，不主动解锁实机，也不强制上锁。飞手保留模式开关和接管能力，核实 [Offboard 失联行为](https://docs.px4.io/main/en/flight_modes/offboard)。
-5. 先启动实机平台与相机，保持拆桨和未解锁，检查标定、目标方向、数据新鲜度以及手动接管。确认所有条件后才在本地配置中将 `physical_verified` 设为 true。
+2. 在 `config/local/mission.yaml` 填写相机允许的高度范围、航向、控制速度、容差及站号。用推杆收拢能力扣除余量后设置 `release.capture_radius_m`。按实际起落架和进料口平面高差设置 `landed_max_height_m`。实测最慢校位时间并留余量，设置 `post_disarm_delay_s`。当前没有推杆反馈，卡滞不能靠计时发现。
+3. 启用投放时，使用底座 `uav_servo/firmware` 下匹配 3 路或 6 路的固件。先拆桨、断开负载，核对固件上电 90° 姿态、机械限位、供电、串口和通道顺序。可用底座 `servo_test_3ch.py` 或 `servo_test_6ch.py` 单独台架检查，退出测试工具后才能运行任务。在底座舵机档案填写所有待机角和投放通道。
+4. 确认飞控降落和自动上锁配置，检查 `/mavros/extended_state` 确实报告着陆状态。参阅 [PX4 多旋翼降落模式](https://docs.px4.io/main/en/flight_modes_mc/land) 和 [MAVLink 着陆状态](https://mavlink.io/en/messages/common.html#MAV_LANDED_STATE)。inlet 不主动解锁实机，也不强制上锁。飞手保留模式开关和接管能力，核实 [Offboard 失联行为](https://docs.px4.io/main/en/flight_modes/offboard)。
+5. 拆桨、卸载后先用视觉测试和底座工具核实相机、定位、控制器及机构。退出这些独立测试进程。只有完成实机核验后，才在本地配置将 `physical_verified` 设为 true。
 
-**终端 A** 启动底座与唯一的控制器。使用已有、已标定的机体目录，下例以 MID360 的 `uav_360` 为例。
+### 一键启动实机
 
-```bash
-cd "${UAV_BASE_WS:-$HOME/uav_base_ws}"
-bash start_physical.sh --vehicle config/vehicles/uav_360
-```
-
-**终端 B** 核对 `config/local/sensors.yaml` 的 `vehicle` 与终端 A 一致，并确认 `port`、`baud`。相机由此脚本启动，请勿同时运行底座 `start_camera.sh`。先拆桨并卸载物料。
+从 inlet 目录启动。不要先单独运行底座、相机或舵机脚本。
 
 ```bash
 cd ~/uav_inlet_ws
-bash start_sensors.sh --check            # 只检查本地配置，不打开设备
-bash start_sensors.sh --no-servo         # 台架检查或禁用投放的任务。与下一条启动命令二选一
-# 先结束台架会话，确认舵机、供电和串口已核验后再运行下行
-bash start_sensors.sh --servo            # 完整任务需要命令与回执链路
+bash start_physical.sh --check
+bash start_physical.sh
 ```
 
-直接运行 `bash start_sensors.sh` 使用配置的 `servo` 值。可用 `--sensors`、`--vehicle`、`--board` 指定路径。启动脚本将所选底座机体目录传给 `uav_cam`，把原图、CameraInfo 话题和光学帧名传给识别节点。如果底座相机已经独立运行，使用 `bash start_sensors.sh --vision-only`，它读取同一套相机档案和码板参数，只启动识别。
+可加 `--vehicle config/vehicles/uav_360` 临时指定机体，`--rviz` 显示底座定位。也可用 `--config`、`--waypoints`、`--board`、`--sensors` 覆盖入口配置文件。配置修改后需重启本轮程序。
 
-**终端 C** 先检查观测。将平台相对无人机沿前、后、左、右移动已知距离，验证中心、方向、尺度以及遮挡后的拒绝行为。
-
-```bash
-cd ~/uav_inlet_ws
-source devel/setup.bash
-rosparam get /inlet_detector/resolved_board_file    # 当前识别节点实际加载的码板
-rostopic echo -n 1 /inlet/observation
-rostopic echo -n 1 /mavros/extended_state
-rostopic echo -n 1 /mavros/state
-rosrun rqt_image_view rqt_image_view /inlet/debug_image   # 可选
-```
-
-**以下命令会执行真实航线。** 仅在飞手、场地和硬件核验完成后运行。三个终端使用同一实机 ROS Master，不能使用仿真专用端口 11321。先保持锁桨，确认启动输出的 `release_enabled` 符合计划，并查看 `WAIT 未就绪项`。若仍缺位姿、速度、着陆状态、图像或指令连接，请先排查。只有全部条件满足才会进入 `ROUTE` 并下发第一个航点。起点不要求看见二维码。
-
-```bash
-bash start_mission.sh --physical
-```
-
-需要覆盖时，仍可用 `bash start_mission.sh --physical 航线文件 任务文件`，或只给航线。只替换任务文件时第一个路径传 `""`。安装空间先加载 `install/setup.bash`，使用 `rosrun inlet_mission inlet_task.py --physical`，可选 `--waypoints` 和 `--config`。入口只选一个。
-
-**准备下一轮。** 确认已降落上锁，按底座要求准备新的控制器会话。完成过锁定后，先检查原图和识别节点的状态。原图仍在发布且识别节点已退出时，另开终端运行下列命令。若原相机会话也已结束，则直接按终端 B 的方式重新启动。不要同时启动两个识别节点。
-
-```bash
-cd ~/uav_inlet_ws
-bash start_sensors.sh --vision-only
-```
-
-升级后需重新编译并重新加载启动文件。请勿在旧版 `vision.launch` 会话中热替换识别脚本。旧启动文件会在识别节点退出时一并关闭同组节点。
+1. 本地预检机体、相机标定、码板、任务、航线和可选舵机档案。入口会检查相机、任务和 ROS 节点占用。
+2. 调用底座的 `start_physical.sh --vehicle ...`，由底座启动 MAVROS、Livox、FAST-LIO、定位桥和唯一的控制器。注册控制接口后启动相机、飞行识别及可选串口桥。
+3. 任务进入 `WAIT`。保持上锁，等到 **`[inlet] 系统就绪，等待遥控器解锁并切入 OFFBOARD`**。此时已收到新鲜的飞控、地面状态、map 位姿、速度、相机观测和控制器消息。起点无需看见二维码。设备持续就绪且飞控处于地面上锁状态时，等待飞手的时间不消耗启动超时。若首次就绪前已解锁，任务拒绝接管。
+4. 飞手确认可以执行任务后用遥控器解锁并切入 OFFBOARD。待控制器进入 `HOVER`、`ready=true` 且连接和实时数据满足要求后才发布首个航点。`sim_auto_start` 只影响仿真。
+5. 每次运行对应一轮任务。上锁完成或任务中止时，入口先结束本轮任务与传感器，再请求底座核实飞控状态。底座在确认最新上锁状态后才依次停止控制器、定位和通信。确认所有程序退出后，下一轮从 inlet 重新执行同一条命令。
 
 ## 观察与处置
 
@@ -313,4 +284,4 @@ bash start_sensors.sh --vision-only
 | `/mavros/state`、`/mavros/extended_state` | 飞控连接、解锁状态、着陆检测 |
 | `/uav_servo/command`、`/uav_servo/ack` | 实机舵机全通道命令与 ID 回执。仿真仅用 `/inlet_sim/servo/*` |
 
-任务退出码 0 表示本轮已确认正常着地上锁。启用投放时还表示收到了写入回执。失败或 Ctrl+C 不保证无人机已落地，更不代表已上锁。降落请求超时不能撤回已发出的调用。飞手应确认模式、位置和地面安全，必要时立即接管。不要在飞行中关闭底座。确认已上锁、处置完毕后，按模板先执行 `rosnode kill /uav_ctrl_node` 再结束平台。每轮飞行使用新的控制器会话。舵机回执超时先人工核实机构和物料，避免重复投放。
+任务退出码 0 表示本轮已确认正常着地上锁。启用投放时还表示收到了写入回执。失败或 Ctrl+C 不保证无人机已落地，更不代表已上锁。降落请求超时不能撤回已发出的调用。飞手应确认模式、位置和地面安全，必要时立即接管。不要在飞行中关闭底座。若底座提示保留通信，确认飞控连接正常、已上锁并处置完毕后，在原终端再次按 Ctrl+C 请求检查。每轮飞行使用新的控制器会话。舵机回执超时先人工核实机构和物料，避免重复投放。

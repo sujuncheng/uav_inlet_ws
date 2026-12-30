@@ -5,7 +5,7 @@ import unittest
 
 import yaml
 
-from inlet_mission.settings import Settings
+from inlet_mission.settings import Settings, servo_profile
 from inlet_vision.board import Board
 from inlet_vision.config import read_yaml
 
@@ -13,6 +13,37 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 
 
 class TestConfig(unittest.TestCase):
+    def test_servo_parameters_only_come_from_the_selected_base_vehicle(self):
+        path = SRC / "inlet_mission/config/mission.yaml"
+        settings = Settings.load(path)
+        self.assertIsNone(settings.release.angles_deg)
+        with tempfile.TemporaryDirectory() as folder:
+            vehicle = Path(folder)
+            with self.assertRaisesRegex(ValueError, "servo.yaml"):
+                servo_profile(vehicle=vehicle)
+            source = vehicle / "servo/servo.yaml"
+            source.parent.mkdir()
+            profile = dict(servo_profile(sim=True), port="/dev/ttyTEST", channel=4, open_deg=116,
+                           idle_deg=[60, 70, 80, 90, 100, 110], position_flu_m=[.04, -.02, -.12], ack_timeout_s=2.)
+            source.write_text(yaml.safe_dump(profile))
+            cfg = settings.with_servo(servo_profile(vehicle=vehicle))
+            self.assertEqual(cfg.release.angles_deg, [60, 70, 80, 90, 116, 110])
+            self.assertEqual(cfg.approach.outlet_xy_m, [.04, -.02])
+            self.assertEqual(cfg.release.ack_timeout_s, 2.)
+            with self.assertRaisesRegex(ValueError, "simulated"):
+                servo_profile(sim=True, snapshot=source.parent)
+            source.write_text(yaml.safe_dump(dict(profile, channel=6)))
+            with self.assertRaisesRegex(ValueError, "channel"):
+                servo_profile(vehicle=vehicle)
+            for section, key, value in [("approach", "outlet_xy_m", [0., 0.]),
+                                        ("release", "angles_deg", [90]*3), ("release", "ack_timeout_s", 1.)]:
+                case = read_yaml(path)
+                case[section][key] = value
+                old = vehicle / "mission.yaml"
+                old.write_text(yaml.safe_dump(case))
+                with self.assertRaisesRegex(ValueError, "servo/servo.yaml"):
+                    Settings.load(old)
+
     def test_duplicate_keys(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "case.yaml"
@@ -83,13 +114,14 @@ class TestConfig(unittest.TestCase):
                     with self.assertRaises((TypeError, ValueError)):
                         Settings.load(path)
 
-    def test_release_mode_is_explicit_and_backwards_compatible(self):
+    def test_release_mode_is_explicit(self):
         raw = read_yaml(SRC / "inlet_mission/config/mission.yaml")
         self.assertIs(raw.pop("release_enabled"), True)
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "case.yaml"
             path.write_text(yaml.safe_dump(raw))
-            self.assertIs(Settings.load(path).release_enabled, True)
+            with self.assertRaisesRegex(ValueError, "release_enabled"):
+                Settings.load(path)
             for enabled in (False, True):
                 path.write_text(yaml.safe_dump(dict(raw, release_enabled=enabled)))
                 self.assertIs(Settings.load(path).release_enabled, enabled)

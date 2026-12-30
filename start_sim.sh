@@ -36,6 +36,8 @@ fi
 mkdir -p logs
 exec 8>logs/build.lock
 flock -sn 8 || { echo '项目正在编译' >&2; exit 1; }
+exec 7>logs/mission.lock
+flock -n 7 || { echo '此目录已有任务正在运行' >&2; exit 1; }
 exec 9<>logs/sitl.lock
 flock -n 9 || { echo '此目录的仿真仍在运行' >&2; exit 1; }
 # exec keeps this PID as the namespace owner. A second launch must never overwrite the active PID.

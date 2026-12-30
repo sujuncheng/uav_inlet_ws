@@ -1,25 +1,15 @@
-#!/usr/bin/env python3
-"""FI675 USB 相机台架预览。仅读取图像，不使用 ROS、飞控或舵机。"""
-import argparse
-from contextlib import ExitStack
+"""FI675 bench inspection. No map, flight observations, actuator or control interfaces."""
+from collections import deque
 import os
-from pathlib import Path
-import sys
 import time
 
 import cv2
 import numpy as np
-import yaml
 
-
-root = Path(__file__).resolve().parent
-sys.path[:0] = [str(root / p) for p in ("src/inlet_vision/src", "src/inlet_mission/src", "tools")]
-from inlet_vision.board import Board, DIRECTIONS
-from inlet_vision.config_paths import config_path
-from bench_camera import camera_api, camera_profile, level_camera, read_camera
-from inlet_vision.decode import detect
-from inlet_vision.geometry import estimate, framing_target
-from inlet_vision.overlay import draw_missing
+from .board import DIRECTIONS
+from .decode import detect
+from .geometry import estimate, framing_target
+from .overlay import draw_missing
 
 
 def analyze(frame, board, camera):
@@ -78,77 +68,26 @@ def analyze(frame, board, camera):
     return out, status + "   " + detail, len(ids), valid
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__)
-    choice = ap.add_mutually_exclusive_group()
-    choice.add_argument("--board", type=Path, help="明确指定码板 YAML 文件")
-    choice.add_argument("--fi675", action="store_true", help="兼容旧命令，按默认实机码板检查 FI675 站号")
-    source = ap.add_mutually_exclusive_group()
-    source.add_argument("--device", help="V4L2 设备编号或 /dev/video* 路径")
-    source.add_argument("--photo", type=Path, help="用一张原始图复测，不打开相机")
-    ap.add_argument("--vehicle", help="底座机体档案目录，默认读取 sensors.yaml 的 vehicle")
-    ap.add_argument("--size", type=int, nargs=2, metavar=("W", "H"), help="解码时临时指定采集分辨率")
-    ap.add_argument("--level", action="store_true", help="在固定水平支架上，用实测内外参估算相对位置")
-    ap.add_argument("--headless", action="store_true", help="仅在终端显示结果")
-    ap.add_argument("--save", action="store_true", help="结束时保存最后一帧的原图和标注图到工作空间 tmp")
-    ap.add_argument("--frames", type=int, default=0, help="限制有效读取的帧数，默认连续")
-    args = ap.parse_args()
-    if args.frames < 0 or (args.size and min(args.size) < 1):
-        ap.error("帧数或分辨率无效")
-    board_path = config_path("board.yaml", explicit=args.board)
-    board = Board.load(board_path)
-    if args.fi675 and board.station != "FI675":
-        ap.error("实机码板站号应为 FI675，请核对 " + str(board_path))
-    profile = None
-    if not args.photo or args.level:
-        profile = camera_profile(args.vehicle, raw=not args.level)
-    camera = None
-    if args.level:
-        camera = level_camera(*read_camera(profile=profile))
-        if args.size and tuple(args.size) != camera.size:
-            ap.error("分辨率须与实测标定一致")
+def inspect(frames, board, camera, args, dest, publish=None):
+    """Use the same display and measurements for a ROS stream or an offline photograph."""
+    cv2.setNumThreads(1)
     gui = (not args.headless and bool(os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY"))
            and not any(s.strip().startswith("GUI:") and "NONE" in s
                        for s in cv2.getBuildInformation().splitlines()))
-    print("码板", board_path, "站号", board.station, flush=True)
-    print("仅做水平台架定位，坐标相对机体原点" if camera else "仅解码，不计算距离和角度")
-    cap = None
-    resources = ExitStack()
+    print("仅做水平台架定位，坐标相对机体原点" if camera else "仅解码，不计算距离和角度", flush=True)
     count = four = enough = valid_count = 0
     last = 0.
     saved_at = 0
     try:
-        if args.photo:
-            frame = cv2.imread(str(args.photo), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
-            if frame is None:
-                raise ValueError("无法读取照片")
-        else:
-            from uav_cam.capture import open_camera
-            options = camera_api().capture_options(profile)
-            if args.device is not None:
-                device = camera_api().parse_device(args.device)
-                if camera and device != options["device"]:
-                    ap.error("--level 不能替换机体档案中的相机")
-                options["device"] = device
-            if args.size:
-                options["width"], options["height"] = args.size
-            device = options["device"]
-            if not isinstance(device, int) and not str(Path(device).resolve()).startswith("/dev/video"):
-                ap.error("请指定本机 V4L2 相机设备")
-            cap = resources.enter_context(open_camera(**options))
-            if not cap.isOpened():
-                raise ValueError(f"无法打开 {device}，请检查设备号、权限及其他相机进程")
-        while True:
-            if cap is not None:
-                ok, frame = cap.read()
-                if not ok or frame is None:
-                    raise ValueError("摄像头读帧失败")
+        for frame, header in frames:
             h, w = frame.shape[:2]
             if count == 0:
                 print(f"图像 {w}×{h}", "按 Q 或 Esc 退出，按 S 保存原图和标注图" if gui else "无窗口模式", flush=True)
             if camera and camera.size != (w, h):
                 raise ValueError("原始画面与实测标定分辨率不一致")
             preview, text, seen, valid = analyze(frame, board, camera)
+            if publish:
+                publish(preview, header)
             pair = frame, preview
             count += 1
             four += seen == 4
@@ -165,27 +104,23 @@ def main():
                 cv2.imshow("Inlet bench", preview)
                 key = cv2.waitKey(0 if args.photo else 1) & 255
                 if key in (ord("s"), ord("S")):
-                    save(pair)
+                    save(pair, dest)
                     saved_at = count
                 if key in (27, ord("q"), ord("Q")):
                     break
             if args.photo or count == args.frames:
                 break
-    except KeyboardInterrupt:
-        pass
     finally:
-        resources.close()
         if gui:
             cv2.destroyAllWindows()
         if count:
             summary = f"处理 {count} 帧，四码齐全 {four/count:.1%}，解出至少 {board.min_codes} 个不同目标码 {enough/count:.1%}"
             print(summary + (f"，有效定位 {valid_count/count:.1%}" if camera else ""))
-    if args.save and count and saved_at != count:
-        save(pair)
+        if args.save and count and saved_at != count:
+            save(pair, dest)
 
 
-def save(pair):
-    dest = root / "tmp"
+def save(pair, dest):
     dest.mkdir(exist_ok=True)
     stamp = time.time_ns()
     for label, image in zip(("raw", "preview"), pair):
@@ -198,9 +133,48 @@ def save(pair):
         print("已保存", path, flush=True)
 
 
-if __name__ == "__main__":
-    cv2.setNumThreads(1)
+def photo(path):
+    frame = cv2.imread(str(path), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+    if frame is None:
+        raise ValueError("无法读取照片 " + str(path))
+    return [(frame, None)]
+
+
+def run_preview(topic, frame_id, board, camera, args, dest, ensure_live):
+    """This process is the recognition node. Consume only the newest native camera frame."""
+    import rospy
+    from cv_bridge import CvBridge
+    from sensor_msgs.msg import Image
+
+    rospy.init_node("inlet_preview", disable_signals=True, argv=["inlet_preview"])
+    bridge = CvBridge()
+    pending = deque(maxlen=1)
+    debug = rospy.Publisher("/inlet/debug_image", Image, queue_size=1)
+
+    def publish(image, header):
+        if debug.get_num_connections():
+            msg = bridge.cv2_to_imgmsg(image, encoding="bgr8")
+            msg.header = header
+            debug.publish(msg)
+
+    def frames():
+        deadline = time.monotonic() + 12.
+        while not rospy.is_shutdown():
+            ensure_live()
+            if not pending:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("相机图像超时 " + topic)
+                time.sleep(.01)
+                continue
+            msg = pending.popleft()
+            if msg._connection_header.get("callerid") != "/uav_cam_node" or msg.header.frame_id != frame_id:
+                raise RuntimeError("相机图像来源或坐标系不一致，请检查 " + topic)
+            yield bridge.imgmsg_to_cv2(msg, desired_encoding="bgr8"), msg.header
+            deadline = time.monotonic() + 5.
+
+    sub = rospy.Subscriber(topic, Image, pending.append, queue_size=1, buff_size=2**24)
     try:
-        main()
-    except (OSError, KeyError, TypeError, ValueError, cv2.error, yaml.YAMLError) as err:
-        sys.exit(str(err))
+        inspect(frames(), board, camera, args, dest, publish)
+    finally:
+        sub.unregister()
+        rospy.signal_shutdown("preview ended")

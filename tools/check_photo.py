@@ -32,7 +32,8 @@ def report(board, settings, camera, image):
         print("当前帧只够粗调，锁定需要同帧四码。")
     print(f"进料口相对机体原点  前 {result.center[0]*1000:+.1f} mm  "
           f"左 {result.center[1]*1000:+.1f} mm  下 {height*1000:.1f} mm")
-    print(f"进料口相对当前投放口投影  前 {dx*1000:+.1f} mm  左 {dy*1000:+.1f} mm  "
+    origin = "投放口投影" if settings.release.angles_deg is not None else "机体原点"
+    print(f"进料口相对{origin}  前 {dx*1000:+.1f} mm  左 {dy*1000:+.1f} mm  "
           f"水平距离 {math.hypot(dx, dy)*1000:.1f} mm")
     print(f"U 相对机头 {math.degrees(result.yaw):+.2f}°  正值向左，负值向右")
     if not cfg.min_height_m <= height <= cfg.max_height_m:
@@ -76,7 +77,8 @@ def main():
     if args.output and (args.output.suffix.lower() not in (".png", ".jpg", ".jpeg")
                         or (args.photo and args.output.resolve() == args.photo.resolve())):
         parser.error("请指定独立的 PNG 或 JPG 输出文件")
-    board, settings = load_target(args.sim, args.board, args.config)
+    board, settings = load_target(args.sim, args.board, args.config, vehicle=args.vehicle,
+                                  calibrated_profile=not args.calibration and not args.mount)
     if args.sim:
         from inlet_vision.synthetic import Station
         camera = level_camera(*sim_camera())

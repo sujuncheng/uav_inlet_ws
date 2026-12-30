@@ -1,6 +1,3 @@
-# 相机只引用底座机体档案，与 start_physical.sh --vehicle 选择相同目录。
-# 路径相对 UAV_BASE_WS（默认 ~/uav_base_ws），也可填绝对路径。例如 config/vehicles/uav_360
-vehicle: ""                  # 留空时仅支持单独取图，使用 uav_cam 包内调试配置
-servo: false                 # 仅在空载核验后启用舵机串口，也可在命令行指定 --servo
-port: ""                     # 舵机控制板串口，不可与飞控共用
-baud: 57600
+# 机体目录相对 UAV_BASE_WS（默认 ~/uav_base_ws），也可填绝对路径，例如 config/vehicles/uav_360。
+# 相机和舵机分别由该目录下的 camera 和 servo 管理。留空仅可做未标定的视觉测试。
+vehicle: ""

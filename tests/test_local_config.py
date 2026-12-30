@@ -18,8 +18,7 @@ from inlet_vision.config import read_yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tools"), str(ROOT)]
 import scene
-import launch_sensors
-import vision_bench
+import launch_inlet
 from bench_camera import load_target, read_camera, sim_camera, sim_target_pose
 
 
@@ -100,9 +99,9 @@ class LocalConfigTest(unittest.TestCase):
         marker = ROOT / "src/inlet_vision/markers/U.png"
         for flags in ([], ["--fi675"]):
             out = io.StringIO()
-            argv = ["vision_bench.py", "--photo", str(marker), "--headless", *flags]
-            with patch.object(sys, "argv", argv), contextlib.redirect_stdout(out):
-                vision_bench.main()
+            argv = ["--photo", str(marker), "--headless", *flags]
+            with contextlib.redirect_stdout(out):
+                launch_inlet.main("vision", argv)
             self.assertIn(f"码板 {board} 站号 FI675", out.getvalue())
             self.assertIn("QR 1/4   U", out.getvalue())
 
@@ -156,67 +155,51 @@ class LocalConfigTest(unittest.TestCase):
             "rectification_matrix": {"data": [1., 0., 0., 0., 1., 0., 0., 0., 1.]},
             "projection_matrix": {"data": [1000., 0., 800., 0., 0., 1000., 600., 0., 0., 0., 1., 0.]}})
         self.write(camera / "extrinsics.yaml", dict(mount_xyz_q=mount))
-        self.write("sensors.yaml", dict(vehicle=str(vehicle), servo=False, port="/dev/ttyTEST", baud=57600))
+        self.write("sensors.yaml", dict(vehicle=str(vehicle)))
         return camera
 
-    def check(self, *switch, error=None):
+    def check(self, *switch, error=None, raw=False):
         out, err = io.StringIO(), io.StringIO()
-        with patch.object(sys, "argv", ["launch_sensors.py", "--check", *map(str, switch)]), \
-                patch("os.execvp") as launch, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        args = ["--check", *([] if raw else ["--level"]), *map(str, switch)]
+        with patch.object(launch_inlet, "Session") as launch, \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             if error is None:
-                launch_sensors.main()
+                self.assertEqual(launch_inlet.main("vision", args), 0)
             else:
                 with self.assertRaises(SystemExit) as stopped:
-                    launch_sensors.main()
-                self.assertEqual(stopped.exception.code, 2)
+                    launch_inlet.main("vision", args)
+                self.assertIn(stopped.exception.code, (1, 2))
                 self.assertIn(error, err.getvalue())
         launch.assert_not_called()
         return shlex.split(out.getvalue().splitlines()[-1]) if error is None else out.getvalue()
-
-    def test_detector_only_does_not_reopen_camera_or_servo(self):
-        self.airframe()
-        cmd = self.check("--vision-only")
-        self.assertEqual(cmd[:3], ["roslaunch", "inlet_bringup", "vision.launch"])
-        self.assertIn("image:=/down/raw", cmd)
-        self.assertIn("info:=/down/info", cmd)
-        self.assertIn("optical_frame:=down_optical", cmd)
-        self.assertFalse(any(arg.startswith(("vehicle:=", "servo:=", "port:=")) for arg in cmd))
-        self.check("--vision-only", "--servo", error="--vision-only")
-        self.check("--vision-only", "--camera-only", error="--camera-only")
 
     def test_base_profile_is_the_only_runtime_camera_source(self):
         self.check(error="--vehicle")
         camera = self.airframe()
         self.write("camera.yaml", {"camera_matrix": {"data": []}})
-        old = read_yaml(self.local / "sensors.yaml")
-        old.update(mount_xyz_q=[0]*7, fps=1, device_id=99, raw_size=[50, 42])
-        self.write("sensors.yaml", old)
         cmd = self.check()
-        self.assertIn("vehicle:=" + str(camera.parent), cmd)
-        self.assertIn("image:=/down/raw", cmd)
-        self.assertIn("info:=/down/info", cmd)
-        self.assertIn("optical_frame:=down_optical", cmd)
-        self.assertIn("servo:=false", cmd)
+        self.assertIn("config_file:=" + str(camera / "camera.yaml"), cmd)
+        self.assertIn("raw_only:=false", cmd)
         self.assertFalse(any(p.startswith(("fps:=", "device_id:=", "mount_xyz_q:=", "calibration_file:=",
-                                           "width:=", "height:=", "port:=")) for p in cmd))
-        self.assertIn("port:=/dev/ttyTEST", self.check("--servo"))
-        self.write("sensors.yaml", dict(old, servo=True))
-        self.assertIn("servo:=true", self.check())
-        self.assertIn("servo:=false", self.check("--no-servo"))
-        self.assertNotIn("port:=/dev/ttyTEST", self.check("--no-servo"))
-        self.check("--size", "640", "480", error="--size")
+                                           "width:=", "height:=", "port:=", "servo:=")) for p in cmd))
+        self.check("--size", "640", "480", error="分辨率")
+        self.check("--device", "0", error="不能替换")
+        self.check("--servo", error="--servo")
+        for legacy in ({"servo": False}, {"baud": 57600, "port": "/dev/ttyTEST"}, {"fps": 4}):
+            self.write("sensors.yaml", dict(legacy, vehicle=str(camera.parent)))
+            self.check(error="只保留 vehicle")
 
     def test_vehicle_selector_never_borrows_another_profile(self):
         first = self.airframe("first")
         second = self.airframe("second")
-        self.assertIn("vehicle:=" + str(first.parent), self.check("--vehicle", first.parent))
+        self.assertIn("config_file:=" + str(first / "camera.yaml"), self.check("--vehicle", first.parent))
         with patch("bench_camera.base_workspace", return_value=self.root):
-            self.assertIn("vehicle:=" + str(first.parent), self.check("--vehicle", "first"))
+            self.assertIn("config_file:=" + str(first / "camera.yaml"), self.check("--vehicle", "first"))
         self.check("--vehicle", self.root / "absent", error="camera.yaml")
         (first / "intrinsics.yaml").unlink()
         self.check("--vehicle", first.parent, error="intrinsics.yaml")
-        self.assertIn("vehicle:=" + str(second.parent), self.check())
-        other = self.write("other.yaml", dict(vehicle=str(first.parent), servo=False))
+        self.assertIn("config_file:=" + str(second / "camera.yaml"), self.check())
+        other = self.write("other.yaml", dict(vehicle=str(first.parent)))
         self.check("--sensors", other, error="intrinsics.yaml")
 
     def test_paths_and_calibration_checks_match_the_driver(self):
@@ -226,7 +209,7 @@ class LocalConfigTest(unittest.TestCase):
         (camera / "intrinsics.yaml").rename(camera / "measured.yaml")
         (camera / "extrinsics.yaml").rename(camera / "pose.yaml")
         self.write(source, dict(cfg, calibration_file="measured.yaml", extrinsics_file=str(camera / "pose.yaml")))
-        self.assertIn("servo:=false", self.check())
+        self.assertIn("raw_only:=false", self.check())
         with contextlib.redirect_stdout(io.StringIO()):
             data, pose = read_camera()
             self.assertEqual(data[0], (1600, 1200))
@@ -251,22 +234,16 @@ class LocalConfigTest(unittest.TestCase):
         self.write(camera / "measured.yaml", calib)
         self.check(error="camera_matrix")
 
-    def test_raw_only_does_not_require_or_enable_calibration_board_or_servo(self):
+    def test_preview_without_calibration_or_actuator(self):
         camera = self.airframe()
         self.write(camera / "intrinsics.yaml", {"camera_matrix": {"data": []}})
         self.write(camera / "extrinsics.yaml", {"mount_xyz_q": [0]*7})
-        self.write("sensors.yaml", dict(vehicle=str(camera.parent), servo=True, port="/dev/ttyTEST", baud=57600))
-        (self.local / "board.yaml").symlink_to("nonexistent.yaml")
-        cmd = self.check("--camera-only", "--size", "1280", "720")
+        cmd = self.check("--device", "0", "--size", "1280", "720", raw=True)
         self.assertEqual(cmd, ["roslaunch", "uav_cam", "camera.launch",
                                "config_file:=" + str(camera / "camera.yaml"), "raw_only:=true",
-                               "width:=1280", "height:=720"])
-        self.assertFalse(any(t.startswith("width:=") for t in self.check("--camera-only")))
-        self.check("--camera-only", "--size", "0", "720", error="正整数")
-        self.check("--camera-only", "--servo", error="不能")
-        self.check("--camera-only", "--board", "other.yaml", error="不能")
-        self.check("--camera-only", "--vehicle", self.root / "absent", error="camera.yaml")
-        with patch.object(sys, "argv", ["launch_sensors.py", "--camera-only"]), \
-                patch("os.execvp") as launch, contextlib.redirect_stdout(io.StringIO()):
-            launch_sensors.main()
-        launch.assert_called_once_with("roslaunch", cmd[:-2])
+                               "device_id:=0", "width:=1280", "height:=720"])
+        self.assertFalse(any(t.startswith("width:=") for t in self.check(raw=True)))
+        self.check("--size", "0", "720", raw=True, error="正整数")
+        self.check("--vehicle", self.root / "absent", raw=True, error="camera.yaml")
+        self.check("--device", "http://not-a-camera", raw=True, error="V4L2")
+        self.check("--board", "missing.yaml", raw=True, error="missing.yaml")

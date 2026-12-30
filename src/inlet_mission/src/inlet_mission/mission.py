@@ -29,7 +29,9 @@ class Command:
 
 class Mission:
     """All callbacks and tick() must be serialized by the adapter."""
-    def __init__(self, route, settings, now, release_id):
+    def __init__(self, route, settings, now, release_id, *, manual_start=False):
+        if settings.release_enabled and settings.release.angles_deg is None:
+            raise ValueError("启用投放前必须加载底座舵机档案")
         self.route, self.cfg = route, settings
         self.phase = "WAIT"
         self.reason = ""
@@ -42,6 +44,8 @@ class Mission:
         self.camera_ready = False
         self.camera_issue = "未收到 /inlet/observation"
         self.wait_reasons = ()
+        self.manual_start = manual_start
+        self.waiting_for_pilot = False
         self.pending = None
         self.switch_at = self.stream_at = -INF
         self.switched = self.stream_owned = False
@@ -376,7 +380,7 @@ class Mission:
                 return self.fail("no servo/ACK link at touchdown")
             self.phase, self.delay_at = "DELAY", now
 
-    def _startup_blockers(self, now, ros, flight_links, servo_ready):
+    def _startup_blockers(self, now, ros, flight_links, servo_ready, *, standby=False):
         """Keep the actual WAIT gate and its diagnostics in one place."""
         if ros <= 0:
             yield "ROS 时钟"
@@ -386,7 +390,7 @@ class Mission:
             yield "舵机命令接收端或唯一 ACK 发布端"
         if not self.connected or not self._fresh("fcu", now, ros, 2.5):
             yield "飞控连接或 /mavros/state 更新"
-        else:
+        elif not standby:
             if not self.armed:
                 yield "飞控未解锁"
             if self.mode != "OFFBOARD":
@@ -395,9 +399,9 @@ class Mission:
             yield "着陆状态 /mavros/extended_state"
         if now - self.times.get("state", -INF) >= 1.0:
             yield "控制器状态 /uav_ctrl/state"
-        elif self.ctrl != "HOVER":
+        elif self.ctrl != ("WAIT_OFFBOARD" if standby else "HOVER"):
             yield "控制器 " + self.ctrl + "，等待 HOVER"
-        if now - self.times.get("ready", -INF) >= 1.0 or not self.ready:
+        if now - self.times.get("ready", -INF) >= 1.0 or (not standby and not self.ready):
             yield "控制器 /uav_ctrl/ready"
         if not self._fresh("pose", now, ros, 0.5):
             yield "map 位姿 /mavros/local_position/pose"
@@ -419,6 +423,22 @@ class Mission:
             return self.fail("ROS clock moved backwards")
         self._last_ros = ros
         if self.phase == "WAIT":
+            if self.manual_start:
+                # Require a healthy, disarmed ground observation before accepting
+                # the pilot transition. Human preparation time is not a sensor timeout.
+                if self.armed:
+                    if not self.waiting_for_pilot:
+                        return self.fail("系统就绪前飞控已解锁，拒绝接管")
+                    self.manual_start = self.waiting_for_pilot = False
+                elif not self.connected or not self._fresh("fcu", now, ros, 2.5):
+                    self.waiting_for_pilot = False
+                elif (self.landed_state == GROUND and self.mode not in ("", "OFFBOARD")
+                      and not any(self._startup_blockers(now, ros, flight_links, servo_ready, standby=True))):
+                    # HOVER and the armed heartbeat travel on independent topics.
+                    # Remember the prior ground check across that transition,
+                    # but still require every live input before the first goal.
+                    self.waiting_for_pilot = True
+                    self.start = now
             self.wait_reasons = tuple(self._startup_blockers(now, ros, flight_links, servo_ready))
             if now - self.start >= self.route.startup:
                 return self.fail("startup timeout " + "、".join(self.wait_reasons))

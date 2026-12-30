@@ -4,6 +4,7 @@ import argparse
 from dataclasses import replace
 import math
 import os
+from pathlib import Path
 import secrets
 import sys
 import threading
@@ -22,7 +23,7 @@ from inlet_vision.config_paths import config_path
 from inlet_vision.msg import InletObservation
 from inlet_mission.guidance import Fix
 from inlet_mission.mission import Mission
-from inlet_mission.settings import Route, Settings
+from inlet_mission.settings import Route, Settings, servo_profile
 
 
 def check_graph(sim, cfg):
@@ -52,8 +53,7 @@ def check_graph(sim, cfg):
     if "/uav_ctrl_node" not in subs.get("/uav_ctrl/cmd_pose_ref", []):
         raise ValueError("base 缺少 /uav_ctrl/cmd_pose_ref，请更新并编译 uav_base_ws 后重新启动控制器")
     if not sim and not pubs.get("/inlet/observation"):
-        raise ValueError("missing inlet vision node。首次运行请启动 bash start_sensors.sh，"
-                         "若此前已锁定且相机仍在运行，用 bash start_sensors.sh --vision-only 重启识别")
+        raise ValueError("missing inlet vision node，请检查本次 start_physical.sh 中的相机与识别节点")
     if len(pubs.get("/inlet/observation", [])) != 1:
         raise ValueError("expected one inlet vision node")
     if not sim and cfg.release_enabled:
@@ -84,9 +84,10 @@ def pose_message(goal):
 
 
 class Adapter:
-    def __init__(self, route, cfg, servo):
+    def __init__(self, route, cfg, servo, *, manual_start=False):
         self.lock = threading.RLock()
-        self.core = Mission(route, cfg, time.monotonic(), secrets.randbelow(2147483647) + 1)
+        self.core = Mission(route, cfg, time.monotonic(), secrets.randbelow(2147483647) + 1,
+                            manual_start=manual_start)
         self.status = rospy.Publisher("/inlet/phase", String, queue_size=5, latch=True)
         self.poses = rospy.Publisher("/uav_ctrl/cmd_pose", PoseStamped, queue_size=1)
         self.references = rospy.Publisher("/uav_ctrl/cmd_pose_ref", PoseStamped, queue_size=1)
@@ -221,7 +222,10 @@ class Adapter:
                 servo = (self.servo is not None and self.servo.get_num_connections() > 0
                          and self.acks.get_num_connections() == 1)
                 now = time.monotonic()
+                waiting = self.core.waiting_for_pilot
                 command = self.core.tick(now, rospy.Time.now().to_nsec(), links, servo)
+                if self.core.waiting_for_pilot and not waiting:
+                    rospy.loginfo("[inlet] 系统就绪，等待遥控器解锁并切入 OFFBOARD")
                 current = self.core.decision
                 if current and (not decision or current.action != decision.action
                                 or (self.core.phase == "TRACK" and now - last_track >= 2.)):
@@ -266,7 +270,10 @@ def main():
     target.add_argument("--physical", action="store_true")
     parser.add_argument("--waypoints")
     parser.add_argument("--config")
+    parser.add_argument("--vehicle")
     args = parser.parse_args()
+    if args.physical != bool(args.vehicle):
+        parser.error("仅实机需要 --vehicle 指定底座机体档案")
     config = config_path("mission.yaml", explicit=args.config)
     waypoints = config_path("waypoints.yaml", sim=args.sim, explicit=args.waypoints)
     print(f"[inlet] mission={config}  waypoints={waypoints}", flush=True)
@@ -274,12 +281,20 @@ def main():
     if args.sim and args.config is None:
         board = Board.load(config_path("board.yaml", sim=True))
         cfg = replace(cfg, station=board.station, physical_verified=False)
+    if cfg.release_enabled:
+        snapshot = Path(config).parent if args.sim and args.config else None
+        profile = servo_profile(vehicle=args.vehicle, sim=args.sim, snapshot=snapshot)
+        cfg = cfg.with_servo(profile)
     route = Route.load(waypoints)
     print("[inlet] release_enabled=" + str(cfg.release_enabled).lower()
           + ("，降落上锁后延时投放" if cfg.release_enabled else "，降落上锁后结束，禁止投放"), flush=True)
     servo = check_graph(args.sim, cfg)
+    if args.physical and cfg.release_enabled:
+        bridge = rosgraph.Master("/inlet_preflight").getParam("/uav_servo_serial")
+        if any(bridge.get(k) != v for k, v in profile.items()):
+            raise ValueError("舵机桥接与任务的底座机体档案不一致")
     rospy.init_node("inlet_task", anonymous=True)
-    return Adapter(route, cfg, servo).run()
+    return Adapter(route, cfg, servo, manual_start=args.physical).run()
 
 
 if __name__ == "__main__":

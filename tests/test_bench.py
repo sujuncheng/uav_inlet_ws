@@ -86,6 +86,10 @@ class BenchTest(unittest.TestCase):
         (camera / "camera.yaml").write_text(yaml.safe_dump({"width": SIZE[0], "height": SIZE[1]}))
         (camera / "intrinsics.yaml").write_text(yaml.safe_dump(self.config))
         (camera / "extrinsics.yaml").write_text(yaml.safe_dump({"mount_xyz_q": MOUNT}))
+        (vehicle / "servo").mkdir()
+        (vehicle / "servo/servo.yaml").write_text(yaml.safe_dump(dict(
+            port="/dev/ttyTEST", baud=57600, position_flu_m=[.05, -.02, -.12], channel=1,
+            idle_deg=[90, 90, 90], closed_deg=90, open_deg=120, ack_timeout_s=1.)))
         image = self.station.render(self.camera, np.array([.09, -.04, -1.0]), .19)
         self.assertTrue(cv2.imwrite(str(self.photo), image))
         board = ["--board", str(VISION / "config/board.yaml")]
@@ -94,18 +98,20 @@ class BenchTest(unittest.TestCase):
         for tool, options, expected in (
                 ("tools/check_view.py", config, "最少可见"),
                 ("tools/check_photo.py", config + photo, "有效码 UDLR"),
-                ("vision_bench.py", ["--level", "--headless", *photo], "LEVEL   F +")):
+                ("start_vision.sh", ["--level", "--headless", *photo], "LEVEL   F +")):
             with self.subTest(tool=tool):
-                result = subprocess.run([sys.executable, str(ROOT / tool), "--vehicle", str(vehicle),
+                result = subprocess.run(["bash" if tool.endswith(".sh") else sys.executable, str(ROOT / tool), "--vehicle", str(vehicle),
                                          *board, *options], cwd="/", text=True, capture_output=True, timeout=15)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn(str(camera / "intrinsics.yaml"), result.stdout)
                 self.assertIn(str(camera / "extrinsics.yaml"), result.stdout)
                 self.assertIn(expected, result.stdout)
+                if tool.endswith("check_photo.py"):
+                    self.assertRegex(result.stdout, r"投放口投影  前 \+(39|40|41)\.\d mm  左 -(19|20|21)\.\d mm")
         # A pair can guide the view, but must never inflate the ordinary fix count.
         pair = self.station.render(self.camera, np.array([.09, -.04, -1.0]), .19, "UL")
         self.assertTrue(cv2.imwrite(str(self.photo), pair))
-        result = subprocess.run([sys.executable, str(ROOT / "vision_bench.py"), "--vehicle", str(vehicle),
+        result = subprocess.run(["bash", str(ROOT / "start_vision.sh"), "--vehicle", str(vehicle),
                                  *board, "--level", "--headless", *photo], cwd="/",
                                 text=True, capture_output=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

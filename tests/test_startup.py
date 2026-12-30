@@ -10,7 +10,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from inlet_mission.mission import Command
-from inlet_mission.settings import Route, Settings
+from inlet_mission.settings import Route, Settings, servo_profile
 
 
 ROOT = Path(__file__).resolve().parents[1] / "src/inlet_mission"
@@ -28,7 +28,8 @@ class StartupTest(TestCase):
         env = patch.dict(os.environ, ROS_MASTER_URI="http://localhost:11311")
         env.start()
         self.addCleanup(env.stop)
-        self.cfg = replace(Settings.load(ROOT / "config/mission.yaml"), physical_verified=True)
+        self.cfg = replace(Settings.load(ROOT / "config/mission.yaml"), physical_verified=True).with_servo(
+            servo_profile(sim=True))
         self.route = Route([(0., 0., 1., None)], "map", 5., 10., 20.)
         graph = self.task.rosgraph.Master.return_value
         graph.hasParam.return_value = False

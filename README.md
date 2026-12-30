@@ -2,6 +2,18 @@
 
 本工作空间叠加在 `uav_base_ws` 上。实机和仿真都使用 **FI675**，两者的[码贴尺寸和航点](#布置四个码)分别配置。仿真默认起飞后向前 2 m、再向左 2 m。第 3 个航点到达并稳定后，用多帧四码锁定固定进料口。识别节点随后退出，任务依据地图位姿对准位置和航向，低速下降，再交给 PX4 着陆。控制器确认本轮降落、飞控报告在地面且已上锁后才开始等待校位推杆。**默认最少等待 5 秒，随后只发送一次投放命令。**
 
+## 三个启动入口
+
+在 `~/uav_inlet_ws` 下运行。首次使用先[构建工作空间](#在-ubuntu-2004-中开发和测试)并[初始化配置](#初始化本地参数)。
+
+| 用途 | 命令 | 启动内容 |
+|---|---|---|
+| 仿真 | `bash start_sim.sh` | 隔离的 PX4、Gazebo、控制器、相机和任务。加 `--gui --view both` 看场景与双画面 |
+| 单独测试视觉 | `bash start_vision.sh` | 底座相机和 FI675 预览节点。默认只解码，水平台架加 `--level` 可测相对位姿 |
+| 实机 | `bash start_physical.sh` | 一次启动底座、雷达定位、控制器、相机、识别、可选舵机和任务。由飞手用遥控器解锁、切入 OFFBOARD |
+
+**实机只需运行 inlet 的入口。** 先退出视觉测试和独立运行的底座。用 `bash start_physical.sh --check` 离线核对配置。正式启动后，等到 `[inlet] 系统就绪，等待遥控器解锁并切入 OFFBOARD`。飞手操作后，控制器进入 `HOVER` 且实时数据满足条件才会发第一个航点。`sim_auto_start` 仅对仿真生效。
+
 ## 初始化本地参数
 
 在工作空间根目录运行。初始化只需要 Python 3，不连接设备，也不要求先编译。
@@ -19,20 +31,18 @@ bash init_local_config.sh --show
 | `mission.yaml` | [inlet_mission](src/inlet_mission/config/mission.yaml) | 视觉、投放开关 `release_enabled`、投放参数与仿真自动启动开关 |
 | `board.yaml` | [inlet_vision](src/inlet_vision/config/board.yaml) | FI675 实机码板，码体 50 mm，对侧码心距 170 mm |
 | `waypoints.yaml` | [inlet_mission](src/inlet_mission/config/waypoints.yaml) | 实机三点示例，前进 1.5 m，再左移 2 m |
-| `sensors.yaml` | [inlet_bringup](src/inlet_bringup/config/sensors.yaml) | 底座机体档案路径 `vehicle` 和舵机串口 |
+| `sensors.yaml` | [inlet_bringup](src/inlet_bringup/config/sensors.yaml) | 仅指定底座机体档案路径 `vehicle` |
 | `simulation.yaml` | [inlet_bringup](src/inlet_bringup/config/simulation.yaml) | 仿真机库和下视相机 |
 | `sim/board.yaml` | [inlet_bringup](src/inlet_bringup/config/board.yaml) | FI675 仿真码板，码体 52.5 mm，对侧码心距 165 mm |
 | `sim/waypoints.yaml` | [inlet_bringup](src/inlet_bringup/config/waypoints.yaml) | 仿真三点航线，前进 2 m，再左移 2 m |
 
-**优先级为显式路径 → 本地同名文件 → 对应包内模板。** 按文件选择，不混合字段。要恢复某个默认值，可先把对应本地文件改名留存。显式路径错误、本地文件损坏或缺少必填参数时会报错。修改 YAML 后重启相应程序即可。每轮仿真启动时将四份有效配置保存到 `logs/sitl_*/`，任务、场景和验收使用同一份快照。
+**优先级为显式路径 → 本地同名文件 → 对应包内模板。** 按文件选择，不混合字段。要恢复某个默认值，可先把对应本地文件改名留存。显式路径错误、本地文件损坏或缺少必填参数时会报错。修改 YAML 后重启相应程序即可。每轮仿真把四份场景与任务配置保存到 `logs/sitl_*/`。启用投放时另存底座的模拟舵机档案 `servo.yaml`。
 
-**相机标定由底座机体档案统一管理。** 在 `config/local/sensors.yaml` 中填写 `vehicle: config/vehicles/uav_360`（示例），与底座的 `--vehicle` 保持一致。相对路径从 `UAV_BASE_WS` 解析，默认 `~/uav_base_ws`。采集模式、内参、安装外参分别放在该机体的 `camera/camera.yaml`、`camera/intrinsics.yaml`、`camera/extrinsics.yaml`。升级后不再读取旧的 `config/local/camera.yaml` 或 `sensors.yaml` 中的相机数值。请先按[机体档案接入步骤](docs/deployment.md#指定底座相机档案)迁移。
+**同一机体使用同一份底座档案。** 在 `config/local/sensors.yaml` 中只填 `vehicle: config/vehicles/uav_360`（示例）。相对路径从 `UAV_BASE_WS` 解析，默认 `~/uav_base_ws`。相机采集、内外参和舵机参数分别放在该机体的 `camera/` 和 `servo/servo.yaml`。已有本地配置需要按[迁移说明](docs/deployment.md#指定底座机体档案)删除旧字段。
 
-只取原图时运行 `bash start_sensors.sh --camera-only`。可加 `--size 1280 720` 临时改分辨率。单独取图不发布标定或相机 TF。用 `python3 vision_bench.py --headless --frames 60` 测扫码率，固定水平安装后加 `--level` 读取底座的内外参进行定位。[取图和预览](docs/deployment.md#未标定时单独取图)。
+在 `config/local/mission.yaml` 顶层用 **`release_enabled` 一个开关**控制舵机和投放。`false` 时以机体原点对准，不要求舵机档案，确认落地上锁后结束。`true` 时读取底座舵机档案，实机启动串口桥，落地上锁后等待 `release.post_disarm_delay_s` 再发一次命令。两种模式都会飞行。详见[部署与验收](docs/deployment.md#选择是否投放)。
 
-**只做航点、对准和降落**时，在 `config/local/mission.yaml` 顶层设 `release_enabled: false`，并在 `config/local/sensors.yaml` 设 `servo: false`。任务确认已降落上锁后直接完成，全程不发布舵机命令。仅关闭 `servo` 只影响串口桥启动。任务模板及未指定 `release_enabled` 的旧文件保留完整投放流程。
-
-实机先看[部署与验收](docs/deployment.md#选择是否投放)。`bash start_sensors.sh --check` 离线检查传感器配置，`bash start_sensors.sh --no-servo` 启动相机和已标定的四码定位，`--servo` 显式启动舵机桥。`bash start_mission.sh --physical` 读取本地航线与任务配置，**两种模式满足条件后都会真实飞行**。升级已有工作区时，核对本地 `board.yaml` 和 `mission.yaml` 的 `station` 均为 `FI675`，并按实测码距与现场航线检查本地配置。初始化不启用 `physical_verified`，也不改动底座的机体档案。
+单测视觉时，`bash start_vision.sh --device 0 --size 1280 720` 可临时改变未标定取图分辨率。`--headless --frames 60` 统计 60 帧，`--photo 路径` 可[离线复测照片](docs/deployment.md#单独测试视觉)。该入口不需要飞控、雷达或舵机。
 
 ## 源码与资料
 
@@ -61,6 +71,7 @@ git status
 bash build.sh
 bash tests/run_offline.sh
 bash tests/run_reference.sh       # 隔离 ROS，合成飞控状态和位姿
+bash tests/run_launchers.sh       # 隔离 ROS，模拟相机和上锁的底座
 bash start_sim.sh --gui --view both
 ```
 
@@ -169,7 +180,7 @@ bash start_sim.sh --start
 
 **锁定后不再用视觉复核。** 0.35 秒图像时效与 3 秒丢码超时只在锁定前生效。导航暂时过期或超出引导范围时进入 `HOLD`。定位中断或位姿跳变会中止引导。四码锁定和锁定后请求降落各有独立的 40 秒期限。超时不会绕过交接检查。固定平台和稳定的地图坐标是前提，锁定后不再纠正地图慢漂或平台移动。详见[固定目标与导航下降](docs/deployment.md#固定目标与导航下降)。
 
-本轮结束并确认上锁后，下一轮如果相机仍在运行，单独用 `bash start_sensors.sh --vision-only` 重启识别。相机也已停止时照常用 `bash start_sensors.sh`。每轮仍需按底座要求准备新的控制器会话。
+每轮实机任务结束后，启动器会请求底座核实上锁状态，按顺序关闭本轮进程。飞控仍解锁或状态无法确认时，底座会保留控制器和通信。请核实状态，按提示在同一终端再次按 Ctrl+C。下一轮重新运行 `bash start_physical.sh`。
 
 定位与权限正常时底座根据看门狗恢复保持，飞手须检查实际状态。已受理航点超时沿用底座示例的应急降落逻辑，该分支永不投放。人工接管、连接中断、普通 `DISARMED`、重新解锁、异常反弹、超出推杆收拢范围均不会触发新的投放。
 

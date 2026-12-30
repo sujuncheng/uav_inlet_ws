@@ -6,8 +6,6 @@
   <arg name="info" default="/usb_cam/camera_info"/>
   <arg name="optical_frame" default="camera_optical_frame"/>
   <arg name="servo" default="false"/>
-  <arg name="port" default=""/>
-  <arg name="baud" default="57600"/>
   <include file="$(find uav_cam)/launch/camera.launch">
     <arg name="vehicle" value="$(arg vehicle)"/>
   </include>
@@ -18,7 +16,6 @@
     <arg name="optical_frame" value="$(arg optical_frame)"/>
   </include>
   <include if="$(arg servo)" file="$(find uav_servo)/launch/servo.launch">
-    <arg name="port" value="$(arg port)"/>
-    <arg name="baud" value="$(arg baud)"/>
+    <arg name="vehicle" value="$(arg vehicle)"/>
   </include>
 </launch>

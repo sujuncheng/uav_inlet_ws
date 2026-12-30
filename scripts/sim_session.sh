@@ -3,7 +3,7 @@ set -eo pipefail
 [[ $$ == 1 && $# == 5 ]] || { echo '请从 start_sim.sh 启动隔离仿真' >&2; exit 2; }
 # The outer unshare process owns the session lock. Do not leak it to Gazebo / rqt
 # children that may still be closing after Ctrl+C has stopped the namespace owner.
-exec 9>&-
+exec 9>&- 7>&-
 ip link set lo up
 [[ "$(ip -o link show | wc -l)" == 1 ]] || exit 1
 run="$1"
@@ -117,8 +117,8 @@ if [[ "$defer" == true ]]; then
     control=$!
     python3 scripts/check_camera.py "$run" "$control"
 fi
-timeout -k 3 180 bash start_mission.sh --sim \
-    "$run/waypoints.yaml" "$run/mission.yaml" 2>&1 | tee "$run/mission.log"
+timeout -k 3 180 rosrun inlet_mission inlet_task.py --sim \
+    --waypoints "$run/waypoints.yaml" --config "$run/mission.yaml" 2>&1 | tee "$run/mission.log"
 python3 tests/check_sitl.py "$run/result.json"
 if [[ "$keep" == true ]]; then
     echo "[SITL] 降落完成，保持场景。按 Ctrl+C 结束。"

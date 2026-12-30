@@ -56,7 +56,8 @@ def main():
     ap.add_argument("--board", type=Path)
     ap.add_argument("--config", type=Path)
     args = ap.parse_args()
-    board, settings = load_target(args.sim, args.board, args.config)
+    board, settings = load_target(args.sim, args.board, args.config, vehicle=args.vehicle,
+                                  calibrated_profile=not args.calibration and not args.mount)
     if settings.station != board.station:
         ap.error("任务与码板的 station 不一致")
     center, yaw = sim_target_pose() if args.sim else ([0., 0., -1.], 12.)

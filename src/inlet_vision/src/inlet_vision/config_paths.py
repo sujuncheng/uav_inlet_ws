@@ -1,5 +1,6 @@
 """File-level overrides shared by ROS nodes, SITL and ROS-free tools."""
 import argparse
+import os
 from pathlib import Path
 
 
@@ -30,6 +31,10 @@ def _layout():
 
 
 PACKAGE_ROOT, LOCAL = _layout()
+
+
+def base_workspace():
+    return Path(os.environ.get("UAV_BASE_WS", "~/uav_base_ws")).expanduser().resolve()
 
 
 def template(key):
@@ -80,6 +85,6 @@ if __name__ == "__main__":
                 print(key, "->", config_path(Path(key).name, sim=key.startswith("sim/")))
         else:
             initialize()
-            print("请在 sensors.yaml 指定底座机体档案和舵机参数，核对实机站号和航线。相机参数统一在 uav_base_ws 维护。")
+            print("请在 sensors.yaml 指定底座机体档案，核对实机站号和航线。相机和舵机参数统一在 uav_base_ws 维护。")
     except (OSError, ValueError) as exc:
         parser.exit(1, "[配置] %s\n" % exc)

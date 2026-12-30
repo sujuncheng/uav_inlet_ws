@@ -13,7 +13,7 @@ import yaml
 SRC = Path(__file__).resolve().parents[1] / "src"
 BRINGUP, VISION = SRC / "inlet_bringup", SRC / "inlet_vision"
 sys.path[:0] = [str(VISION / "src"), str(SRC / "inlet_mission/src")]
-from inlet_mission.settings import Route, Settings  # noqa: E402
+from inlet_mission.settings import Route, Settings, servo_profile  # noqa: E402
 from inlet_vision.board import Board, DIRECTIONS  # noqa: E402
 from inlet_vision.config import number, read_yaml  # noqa: E402
 from inlet_vision.config_paths import config_path  # noqa: E402
@@ -156,7 +156,10 @@ def prepare(run, models, vehicle, visible, *, edge=False):
     mission.update(station=board.station, physical_verified=False)
     path.write_text(yaml.safe_dump(mission, sort_keys=False), encoding="utf8")
     # Read the exact run snapshot and reject invalid flags before launching the controller.
-    return Settings.load(path).sim_auto_start
+    settings = Settings.load(path)
+    if settings.release_enabled:
+        (run / "servo.yaml").write_text(yaml.safe_dump(servo_profile(sim=True), sort_keys=False), encoding="utf8")
+    return settings.sim_auto_start
 
 
 if __name__ == "__main__":

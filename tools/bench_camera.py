@@ -1,25 +1,28 @@
 """ROS-free calibration reader for the level-body inspection tools."""
 from dataclasses import replace
 import math
-import os
 from pathlib import Path
 import sys
 
 import numpy as np
 
-from inlet_mission.settings import Settings
+from inlet_mission.settings import Settings, servo_profile
 from inlet_vision.board import Board
 from inlet_vision.config import read_yaml
-from inlet_vision.config_paths import config_path
+from inlet_vision.config_paths import base_workspace, config_path
 from inlet_vision.geometry import Camera, rotation
 
 
-def load_target(sim, board_path, mission_path):
+def load_target(sim, board_path, mission_path, *, vehicle=None, calibrated_profile=False):
     """Select SITL assets only for --sim. Explicit mission files keep their station ID."""
     board = Board.load(config_path("board.yaml", sim=sim, explicit=board_path))
     settings = Settings.load(config_path("mission.yaml", explicit=mission_path))
     if sim and mission_path is None:
         settings = replace(settings, station=board.station, physical_verified=False)
+    if settings.release_enabled and (sim or calibrated_profile):
+        if not sim and vehicle is None:
+            vehicle = read_yaml(config_path("sensors.yaml"))["vehicle"]
+        settings = settings.with_servo(servo_profile(sim=sim, vehicle=vehicle))
     return board, settings
 
 
@@ -32,10 +35,6 @@ def sim_target_pose():
     dx, dy, dz = np.subtract(site["center_m"], points[-1][:3])
     offset = complex(dx, dy) * np.exp(-1j * heading)
     return np.array([offset.real, offset.imag, dz + site["label_lift_m"]]), site["yaw_deg"] - yaw
-
-
-def base_workspace():
-    return Path(os.environ.get("UAV_BASE_WS", "~/uav_base_ws")).expanduser().absolute()
 
 
 def camera_api():
