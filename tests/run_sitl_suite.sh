@@ -22,10 +22,10 @@ run_case() {
     fi
 }
 run_case four   iris_vision UDLR none
+run_case offboard iris_vision UDLR offboard
 run_case edge   iris_vision UDLR edge
 run_case blink  iris_vision UDLR blink
 run_case three  iris_vision ULR  none
-run_case gps    iris        UDLR none
 run_case two    iris_vision UD   none
 run_case lost   iris_vision UDLR lost
 if grep -q 'release_enabled=false' "$suite/four.log"; then
@@ -33,4 +33,7 @@ if grep -q 'release_enabled=false' "$suite/four.log"; then
 else
     run_case no_ack iris_vision UDLR no_ack
 fi
+# Run the GPS comparison last so a noisy position estimate cannot prevent
+# the default vision-odometry regression and fault checks from running.
+run_case gps    iris        UDLR none
 echo "[suite] PASS  $suite"

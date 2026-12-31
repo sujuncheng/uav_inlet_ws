@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1] / "src/inlet_mission"
 class StartupTest(TestCase):
     def setUp(self):
         modules = {key: Mock() for key in (
-            "rospy", "rosgraph", "geometry_msgs.msg", "mavros_msgs.msg", "std_msgs.msg",
+            "rospy", "rosgraph", "geometry_msgs.msg", "mavros_msgs.msg", "mavros_msgs.srv", "std_msgs.msg",
             "std_srvs.srv", "inlet_vision.msg")}
         spec = importlib.util.spec_from_file_location("offline_inlet_task", ROOT / "scripts/inlet_task.py")
         self.task = importlib.util.module_from_spec(spec)
@@ -66,6 +66,41 @@ class StartupTest(TestCase):
         adapter = self.task.Adapter(self.route, self.cfg, prefix)
         self.assertIsNotNone(adapter.servo)
         self.assertIsNotNone(adapter.acks)
+
+    def test_confirmed_ground_uses_normal_disarm_only(self):
+        cfg = replace(self.cfg, release_enabled=False, autoland=False)
+        with self.assertRaisesRegex(ValueError, "/mavros/cmd/arming"):
+            self.task.check_graph(False, cfg)
+        services = {"/mavros/cmd/arming": ["/mavros"]}
+        self.task.rosgraph.Master.return_value.getSystemState.return_value = (self.pubs, self.subs, services)
+        self.pubs.update({"/mavros/state": ["/mavros"], "/mavros/extended_state": ["/mavros", "/other"]})
+        with self.assertRaisesRegex(ValueError, "extended_state"):
+            self.task.check_graph(False, cfg)
+        self.pubs["/mavros/extended_state"] = ["/mavros"]
+        prefix = self.task.check_graph(False, cfg)
+        self.task.rospy.is_shutdown.return_value = False
+        adapter = self.task.Adapter(self.route, cfg, prefix)
+        self.assertNotIn("LAND", adapter.services)
+        rpc = adapter.services["DISARM"] = Mock(return_value=Mock(success=True, result=0))
+        core = adapter.core = Mock(phase="LANDING", offboard_disarm=True,
+                                   pose=(0., 0., .58, 0., 0.), cfg=cfg)
+        core.guide.lock.center = (0., 0., .4)
+        core.disarm_allowed.return_value = False
+        adapter.call_service("DISARM", "LANDING")
+        rpc.assert_not_called()
+        core.fail.assert_called_once()
+        core.disarm_allowed.return_value = True
+        adapter.call_service("DISARM", "LANDING")
+        rpc.assert_called_once_with(value=False)
+        self.assertIs(core.land_response.call_args.args[0], True)
+        adapter.call_service("DISARM", "LANDING")
+        rpc.assert_called_once_with(value=False)
+        adapter = self.task.Adapter(self.route, cfg, prefix)
+        adapter.services["DISARM"] = rpc
+        adapter.core = core
+        rpc.return_value.result = 2
+        adapter.call_service("DISARM", "LANDING")
+        self.assertIs(core.land_response.call_args.args[0], False)
 
     def test_landing_only_advertises_no_servo_topics_or_commands(self):
         cfg = replace(self.cfg, release_enabled=False)

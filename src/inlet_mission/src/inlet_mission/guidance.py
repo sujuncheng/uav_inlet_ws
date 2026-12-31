@@ -208,6 +208,18 @@ class Guidance:
         return (self.nav_count >= self.p.stable_frames
                 and pose_stamp - self.first_pose >= self.p.track_stable_time_s)
 
+    def touchdown(self, nav):
+        """After the regular handoff gate, close XY on the lock in OFFBOARD velocity mode."""
+        p = self.p
+        error, height, yaw_error = self._errors(self.lock, nav)
+        x, y, _ = self._target(self.lock)
+        dx, dy = x - nav.x, y - nav.y
+        # No yaw input. Keep the correction small and brake vertical travel on a lateral excursion.
+        limit = min(p.max_xy_mps, p.coarse_max_xy_mps)
+        gain = min(p.xy_gain, limit / max(math.hypot(dx, dy), 1e-9))
+        vz = -p.touchdown_speed_mps if error <= p.pause_xy_m else 0.
+        return Decision("TOUCHDOWN", error, height, yaw_error, (gain*dx, gain*dy, vz, 0.))
+
     def track(self, nav, pose_stamp, *, fresh):
         """Advance a bounded map position, keeping the locked target fixed."""
         if self.reference is None:

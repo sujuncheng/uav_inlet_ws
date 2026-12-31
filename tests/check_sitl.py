@@ -63,6 +63,8 @@ def verify(path):
     x, y, top = simulation["station"]["center_m"]
     lift = simulation["station"]["label_lift_m"]
     current_run = Path(path).name == "result.json"
+    autoland = mission.get("autoland", True)
+    terminal = "LANDED" if autoland else "DISARMED"
     log = (folder / "mission.log").read_text(encoding="utf8") if current_run else ""
     checks = {
         "route": data["goals"][:count] == [w[:3] for w in waypoints],
@@ -70,7 +72,7 @@ def verify(path):
         "correction": count == data.get("first_reference_after", data["first_velocity_after"]) == data["reached"]
                       == len(data["goals"]) and data.get("reference_count", data["velocity_commands"]) > 0
                       and data["descent_commands"] > 0,
-        "ground": data["controller"] == "LANDED" and data["ground"] == 1 and data["armed"] is False,
+        "ground": data["controller"] == terminal and data["ground"] == 1 and data["armed"] is False,
         "platform": data["deck_xyz"] == [x, y, top] and data["board_xyz"] == [x, y, top + lift]
                     and 0.02 < data["base_xyz"][2] - top < 0.10,
         "fixture xy": data["error_xy_m"] < 0.08,
@@ -82,17 +84,57 @@ def verify(path):
             motion = list(csv.DictReader(f))
         with (folder / "position.csv").open() as f:
             refs = list(csv.DictReader(f))
-        # State and raw setpoint are independent ROS streams. stepLanding()
-        # can publish its hold before the LANDING state callback is delivered.
-        handover = re.search(r", ([0-9.]+)\]: \[inlet\] phase=LANDING", log)
+        # A pause can publish the current-yaw hold before its state callback.
+        # Bound POSE_REF with the mission clock and inspect the handover separately.
+        handover = re.search(r", ([0-9.]+)\]: \[inlet\] phase=" + ("LANDING" if autoland else "PAUSING"),
+                             log[log.index("phase=TRACK"):])
+        end_ref = float(handover.group(1))
         with (folder / "setpoints.csv").open() as f:
-            targets = [r for r in csv.DictReader(f) if r["state"] == "POSE_REF"
-                       and float(r["stamp"]) < float(handover.group(1))]
+            raw_targets = list(csv.DictReader(f))
+        targets = [r for r in raw_targets if r["state"] == "POSE_REF" and float(r["stamp"]) < end_ref]
         first = next(i for i, r in enumerate(refs) if not r["yaw"])
         descent_refs = refs[first:]
         descent_targets = [r for r in targets if int(r["mask"]) & 1024]
-        checks["velocity only before lock"] = (all(float(v["vz"]) == float(v["yaw_rate"]) == 0 for v in motion)
-                                                and (not motion or float(motion[-1]["stamp"]) < float(refs[0]["stamp"])))
+        coarse = [v for v in motion if float(v["stamp"]) < float(refs[0]["stamp"])]
+        terminal_v = motion[len(coarse):]
+        checks["horizontal framing only"] = all(float(v["vz"]) == float(v["yaw_rate"]) == 0 for v in coarse)
+        checks["landing selection"] = data["autoland"] is autoland and data["saw_auto_land"] is autoland
+        if autoland:
+            checks["PX4 LAND only"] = not terminal_v and "phase=TOUCHDOWN" not in log and "disarm ACK" not in log
+        else:
+            profile = mission["approach"]
+            speed = profile.get("touchdown_speed_mps", .30)
+            with (folder / "flight.csv").open() as f:
+                flight = [r for r in csv.DictReader(f) if r["phase"] in ("TOUCHDOWN", "LANDING", "DELAY")]
+            landed = next((i for i, r in enumerate(flight) if r["armed"] == "1" and r["ground"] == "1"), -1)
+            stopped = next((i for i, r in enumerate(flight) if r["armed"] == "0"), -1)
+            checks["OFFBOARD until grounded"] = (
+                0 < landed < stopped and flight[stopped]["ground"] == "1"
+                and all(r["mode"] == "OFFBOARD" for r in flight[:stopped])
+                and all(r["ground"] == "1" for r in flight[landed:]))
+            checks["OFFBOARD final descent"] = (
+                "phase=TOUCHDOWN" in log and "phase=LANDING" in log and data["saw_armed_ground"]
+                and sum(float(v["vz"]) == -speed for v in terminal_v) >= 3
+                and all(float(v["stamp"]) > float(refs[-1]["stamp"]) and float(v["yaw_rate"]) == 0
+                        and float(v["vz"]) in (-speed, 0.) and v["vision_connected"] == "0"
+                        and math.hypot(float(v["vx"]), float(v["vy"])) <= profile.get("coarse_max_xy_mps", .06)+1e-6
+                        for v in terminal_v))
+            heights = re.findall(r"ON_GROUND height=([0-9.]+) m", log)
+            checks["ground disarm only once"] = (len(heights) == 1
+                and 0 <= float(heights[0]) <= mission["disarm_height_m"] + .00005
+                and log.count("disarm ACK success=True result=0") == 1)
+            final_targets = [r for r in raw_targets if float(r["stamp"]) >= end_ref]
+            # The base controller briefly holds measured yaw in PAUSED/HOVER.
+            # Velocity setpoints must never carry yaw or yaw-rate corrections.
+            first_v = next(i for i, r in enumerate(final_targets) if int(r["mask"]) & 7 == 7)
+            checks["handover holds current heading"] = all(
+                float(r["yaw_rate"]) == 0 and (int(r["mask"]) & 1024
+                    or abs(math.remainder(float(r["yaw"])-float(r["actual_yaw"]), 2*math.pi)) < math.radians(3))
+                for r in final_targets[:first_v])
+            checks["velocity descent without yaw"] = (
+                any(float(t["vz"]) < -.01 for t in final_targets[first_v:])
+                and all(int(t["mask"]) & 1024 and float(t["yaw_rate"]) == 0 and -speed-1e-5 <= float(t["vz"]) <= 0
+                        for t in final_targets[first_v:]))
         checks["detector exited"] = (all(v["vision_connected"] == "0" for v in descent_refs)
                                      and "stopping inlet_detector" in (folder / "platform.log").read_text())
         checks["PX4 position control"] = (len(targets) > 5 and all(int(t["mask"]) & 7 == 0 for t in targets))

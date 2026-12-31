@@ -27,7 +27,7 @@ def load_target(sim, board_path, mission_path, *, vehicle=None, calibrated_profi
 
 
 def sim_target_pose():
-    """Nominal marker centre and U direction in the level vehicle frame at the final goal."""
+    """Nominal marker centre and forward direction in the level vehicle frame at the final goal."""
     site = read_yaml(config_path("simulation.yaml"))["station"]
     points = read_yaml(config_path("waypoints.yaml", sim=True))["waypoints"]
     yaw = next((p[3] for p in reversed(points) if len(p) == 4), 0.)

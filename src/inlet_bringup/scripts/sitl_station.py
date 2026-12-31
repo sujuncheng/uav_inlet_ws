@@ -32,7 +32,12 @@ class Fixture:
                 or rospy.get_param("/uav_ctrl_node/if_physical", True) is not False):
             raise ValueError("SITL-only fixture")
         self.output = Path(rospy.get_param("~result"))
-        self.release_enabled = Settings.load(self.output.with_name("mission.yaml")).release_enabled
+        settings = Settings.load(self.output.with_name("mission.yaml"))
+        self.release_enabled, self.autoland = settings.release_enabled, settings.autoland
+        self.saw_auto_land = self.saw_armed_ground = False
+        self.telemetry = csv.writer(self.output.with_name("flight.csv").open("w", newline="", buffering=1))
+        self.telemetry.writerow(("stamp", "phase", "controller", "mode", "armed", "ground",
+                                 "map_x", "map_y", "map_z", "true_x", "true_y", "true_height"))
         self.trace = self.output.with_name("tracking.csv").open("w", newline="", buffering=1)
         self.commands_file = self.output.with_name("velocity.csv").open("w", newline="", buffering=1)
         self.motion = csv.writer(self.commands_file)
@@ -40,11 +45,12 @@ class Fixture:
         self.references = csv.writer(self.output.with_name("position.csv").open("w", newline="", buffering=1))
         self.references.writerow(("stamp", "x", "y", "z", "yaw", "phase", "vision_connected", "px", "py", "pz"))
         self.targets = csv.writer(self.output.with_name("setpoints.csv").open("w", newline="", buffering=1))
-        self.targets.writerow(("stamp", "state", "mask", "x", "y", "z", "yaw", "yaw_rate"))
+        self.targets.writerow(("stamp", "state", "mask", "x", "y", "z", "yaw", "yaw_rate", "vz", "actual_yaw"))
         self.rows = csv.writer(self.trace)
         self.rows.writerow(("stamp", "phase", "valid", "reason", "mask", "rms", "cx", "cy", "cz",
                             "yaw_deg", "px", "py", "pz", "true_x", "true_y", "true_z"))
         self.local = [0., 0., 0.]
+        self.local_yaw = 0.
         self.deck = np.array(rospy.get_param("/inlet_sim/station/center_m"), dtype=float)
         self.center = self.deck + [0., 0., rospy.get_param("/inlet_sim/station/label_lift_m")]
         self.yaw = math.radians(rospy.get_param("/inlet_sim/station/yaw_deg"))
@@ -188,6 +194,8 @@ class Fixture:
     def position(self, msg):
         p = msg.pose.position
         self.local = [p.x, p.y, p.z]
+        q = msg.pose.orientation
+        self.local_yaw = math.atan2(2*(q.w*q.z + q.x*q.y), 1-2*(q.y*q.y + q.z*q.z))
 
     def observe(self, msg):
         if self.model is not None:
@@ -226,7 +234,7 @@ class Fixture:
     def setpoint(self, msg):
         p = msg.position
         self.targets.writerow((msg.header.stamp.to_sec(), self.controller, msg.type_mask,
-                               p.x, p.y, p.z, msg.yaw, msg.yaw_rate))
+                               p.x, p.y, p.z, msg.yaw, msg.yaw_rate, msg.velocity.z, self.local_yaw))
 
     def reference(self, msg):
         p, q = msg.pose.position, msg.pose.orientation
@@ -250,6 +258,7 @@ class Fixture:
 
     def state(self, msg):
         self.fcu = msg
+        self.saw_auto_land |= msg.mode == "AUTO.LAND"
         self.confirm()
 
     def extended(self, msg):
@@ -261,7 +270,17 @@ class Fixture:
         self.confirm()
 
     def confirm(self):
-        if (self.controller == "LANDED" and self.fcu is not None and self.fcu.connected
+        if self.fcu and self.model is not None:
+            # Keep both tracks for investigating drift after the detector exits.
+            position = self.model[1]
+            self.telemetry.writerow((rospy.Time.now().to_sec(), self.phase, self.controller, self.fcu.mode,
+                                     int(self.fcu.armed), self.ground, *self.local,
+                                     position[0], position[1], position[2]-self.center[2]))
+            if (self.phase == "TOUCHDOWN" and self.fcu.armed and self.fcu.mode == "OFFBOARD"
+                    and self.ground == ExtendedState.LANDED_STATE_ON_GROUND):
+                self.saw_armed_ground = True
+        terminal = "LANDED" if self.autoland else "DISARMED"
+        if (self.controller == terminal and self.fcu is not None and self.fcu.connected
                 and not self.fcu.armed and self.ground == ExtendedState.LANDED_STATE_ON_GROUND):
             if self.confirmed_at is None:
                 self.confirmed_at = time.monotonic()
@@ -295,6 +314,7 @@ class Fixture:
                       board_xyz=self.center.tolist(), base_xyz=pos.tolist(),
                       error_xy_m=float(np.linalg.norm(pos[:2] - self.center[:2])),
                       yaw_error_deg=math.degrees(math.atan2(math.sin(yaw-self.yaw), math.cos(yaw-self.yaw))),
+                      autoland=self.autoland, saw_auto_land=self.saw_auto_land, saw_armed_ground=self.saw_armed_ground,
                       controller=self.controller, armed=self.fcu.armed if self.fcu else None,
                       ground=self.ground, markers=self.visible, vehicle=self.vehicle)
         self.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf8")

@@ -63,6 +63,7 @@ class Approach:
     track_stable_time_s: float = 0.35
     track_max_speed_mps: float = 0.12
     track_timeout_s: float = 40.0
+    touchdown_speed_mps: float = 0.30
 
     def __post_init__(self):
         for f in fields(self):
@@ -84,6 +85,7 @@ class Approach:
                 and self.track_stable_time_s < self.track_timeout_s
                 and self.track_max_speed_mps <= 0.30
                 and self.xy_gain <= 5 and self.max_xy_mps <= 0.8 and self.max_descent_mps <= 0.4
+                and self.touchdown_speed_mps <= 0.4
                 and self.min_height_m < self.handoff_height_m < self.max_height_m
                 and self.max_yaw_rate_deg_s <= 30 and self.max_tilt_deg < 45
                 and self.max_target_yaw_shift_deg < 90 and self.yaw_tolerance_deg < 90
@@ -123,17 +125,32 @@ class Settings:
     release: Release
     release_enabled: bool
     sim_auto_start: bool = True
+    autoland: bool = True
+    disarm_height_m: float = 0.21
 
     def __post_init__(self):
         if type(self.physical_verified) is not bool:
             raise ValueError("physical_verified must be boolean")
         if type(self.sim_auto_start) is not bool:
             raise ValueError("sim_auto_start must be boolean")
+        if type(self.autoland) is not bool:
+            raise ValueError("autoland must be boolean")
+        number(self.disarm_height_m, "disarm_height_m", upper=0.35)
+        if not self.autoland and (self.disarm_height_m > self.release.landed_max_height_m
+                                  or self.disarm_height_m >= self.approach.min_height_m):
+            raise ValueError("disarm_height_m 必须低于引导下限，且不超过 landed_max_height_m")
         if type(self.release_enabled) is not bool:
             raise ValueError("release_enabled must be boolean")
         station_id(self.station)
         if self.release.capture_radius_m < self.approach.final_xy_tolerance_m:
             raise ValueError("pusher capture radius smaller than handoff tolerance")
+
+    @property
+    def landing_description(self):
+        if self.autoland:
+            return "autoland=true，末段交给 PX4 LAND"
+        return (f"autoland=false，OFFBOARD 末段下降指令 {self.approach.touchdown_speed_mps:g} m/s，"
+                f"ON_GROUND 且机体距码面不超过 {self.disarm_height_m:g} m 后请求正常上锁")
 
     def with_servo(self, profile):
         if not self.release_enabled:
@@ -149,6 +166,8 @@ class Settings:
         params = read_yaml(path)
         if "release_enabled" not in params:
             raise ValueError("请在 mission.yaml 明确设置 release_enabled")
+        if params.get("autoland") is False and "disarm_height_m" not in params:
+            raise ValueError("关闭 autoland 时请明确填写 disarm_height_m（单位 m）")
         if "outlet_xy_m" in params["approach"] or {"angles_deg", "ack_timeout_s"} & params["release"].keys():
             raise ValueError("请从 mission.yaml 删除 outlet_xy_m、angles_deg、ack_timeout_s，"
                              "在底座机体的 servo/servo.yaml 维护舵机参数")

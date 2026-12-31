@@ -26,10 +26,18 @@ def detect(image, board=None, *, retry_empty=False):
         return raw
     # A second sampling of the *same* image can avoid module/pixel aliasing.
     # Keep one complete decode, never combine detections between frames.
-    larger = cv2.resize(gray, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_LINEAR)
-    other = _read(larger)
+    # FI675 corner labels often cover 100+ px. A slightly smaller sampling
+    # suppresses aliasing in blurred images without upscaling the whole 1080p
+    # frame. Preserve the original enlargement for distant or unseen tags.
+    large = bool(ids) and all(
+        len(pts) == 4 and np.linalg.norm(pts - np.roll(pts, 1, axis=0), axis=1).min()
+        >= max(80, 1.5 * board.min_side_px)
+        for key, pts in raw if key in wanted)
+    factor = .88 if large else 1.5
+    scaled = cv2.resize(gray, None, fx=factor, fy=factor, interpolation=cv2.INTER_LINEAR)
+    other = _read(scaled)
     keys = [key for key, _ in other if key in wanted]
     if len(keys) != len(set(keys)) or len(keys) > len(ids):
-        ratio = np.array(gray.shape[::-1]) / np.array(larger.shape[::-1])
+        ratio = np.array(gray.shape[::-1]) / np.array(scaled.shape[::-1])
         return [(key, pts * ratio) for key, pts in other]
     return raw

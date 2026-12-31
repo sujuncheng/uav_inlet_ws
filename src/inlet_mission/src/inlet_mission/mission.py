@@ -8,7 +8,7 @@ GROUND, AIR = 1, 2  # mavros_msgs/ExtendedState
 TERMINAL_CTRL = ("LINK_LOST", "RELEASED", "DISARMED", "LAND_FAILED")
 POSITION = ("ROUTE", "VISUAL")
 SWITCH = ("PAUSING", "RESUMING")
-STREAM = {"COARSE": "VEL_CTRL", "TRACK": "POSE_REF"}
+STREAM = {"COARSE": "VEL_CTRL", "TRACK": "POSE_REF", "TOUCHDOWN": "VEL_CTRL"}
 FLIGHT = POSITION + SWITCH + tuple(STREAM)
 INF = float("inf")
 
@@ -58,6 +58,8 @@ class Mission:
         self.retries = 0
         self.land_at = self.land_ros = self.delay_at = self.release_at = None
         self.land_accepted = self.emergency = self.disarmed = False
+        self.touchdown_at = self.descent_ros = None
+        self.offboard_disarm = False
         self.lowest = INF
         self.inhibit = ""
         self.release_id = release_id
@@ -65,6 +67,12 @@ class Mission:
     @property
     def done(self):
         return self.phase in ("FAILED", "COMPLETE")
+
+    @property
+    def terminal_state(self):
+        # Base reserves LANDED for a flight that entered AUTO.LAND. Only the
+        # explicitly requested ground-disarm transaction may accept DISARMED.
+        return "DISARMED" if self.offboard_disarm else "LANDED"
 
     def fail(self, reason):
         if not self.done:
@@ -74,7 +82,8 @@ class Mission:
         self.times[field] = now
         if field == "state":
             self.ctrl = value
-            if value in TERMINAL_CTRL or (value == "PAUSED" and self.phase not in SWITCH):
+            requested_stop = self.offboard_disarm and value == "DISARMED"
+            if (value in TERMINAL_CTRL and not requested_stop) or (value == "PAUSED" and self.phase not in SWITCH):
                 self.fail("controller " + value)
             elif self.phase == "WAIT" and value in ("LANDING", "LANDED", "VEL_CTRL", "POSE_CTRL", "POSE_REF"):
                 self.fail("controller busy or terminal: " + value)
@@ -90,11 +99,14 @@ class Mission:
                     self.stream_owned = True
                 elif value != "HOVER" or self.stream_owned:
                     self.fail("lost control of " + STREAM[self.phase] + ": " + value)
+            elif self.phase == "LANDING" and self.offboard_disarm:
+                if value not in ("VEL_CTRL", "DISARMED"):
+                    self.fail("ground disarm interrupted: " + value)
             elif self.phase == "LANDING" and value not in (
                     "POSE_CTRL" if self.emergency else "POSE_REF", "LANDING", "LANDED"):
                 self.fail("interrupted landing: " + value)
-            elif self.phase == "DELAY" and value != "LANDED":
-                self.fail("lost LANDED during delay")
+            elif self.phase == "DELAY" and value != self.terminal_state:
+                self.fail("lost " + self.terminal_state + " during delay")
         elif field == "ready":
             self.ready = value
             if self.phase in FLIGHT and self.phase not in SWITCH and not value:
@@ -143,11 +155,11 @@ class Mission:
         if self.phase == "LANDING":
             if not armed and stamp > self.land_ros:
                 self.disarmed = True
-            elif armed and mode not in ("OFFBOARD", "AUTO.LAND"):
+            elif armed and mode != "OFFBOARD" and (self.offboard_disarm or mode != "AUTO.LAND"):
                 self.fail("unexpected flight mode during landing")
 
     def ground(self, value, stamp, ros, now):
-        if self.phase == "DELAY" and value != GROUND:
+        if (self.phase == "DELAY" or self.offboard_disarm) and value != GROUND:
             self.fail("ground confirmation withdrawn")
             return
         if self._sample("ground", stamp, ros, now, 2.5):
@@ -165,21 +177,24 @@ class Mission:
                     self.guide.lock = None
                     return self.fail(reason)
             self.pose = pose
-            if self.phase in ("LANDING", "DELAY") and not self.emergency:
+            if self.phase in ("TOUCHDOWN", "LANDING", "DELAY") and not self.emergency:
                 self._check_landing(pose)
 
     def _check_landing(self, pose):
-        # Once LAND owns the aircraft, only inhibit delivery; never retake flight control.
+        # A violation stays latched even if a later sample looks normal.
         x, y, z, heading, tilt = pose
         cx, cy, cz = self.guide.lock.center
         ox, oy = rotate(self.cfg.approach.outlet_xy_m, heading)
         limits = self.cfg.release
         h = z - cz
         self.lowest = min(h, self.lowest)
-        if math.hypot(x+ox-cx, y+oy-cy) > limits.capture_radius_m:
-            self.inhibit = "outside pusher capture radius"
+        offset = math.hypot(x+ox-cx, y+oy-cy)
+        if offset > limits.capture_radius_m:
+            self.inhibit = f"outside pusher capture radius: {offset:.3f} m > {limits.capture_radius_m:.3f} m"
         elif h < -limits.max_rebound_m or h - self.lowest > limits.max_rebound_m:
             self.inhibit = "rebound or invalid local height"
+        elif self.offboard_disarm and not 0 <= h <= self.cfg.disarm_height_m:
+            self.inhibit = "height outside ground disarm window"
         elif self.phase == "DELAY" and h > limits.landed_max_height_m:
             self.inhibit = "height inconsistent with touchdown"
         elif tilt > math.radians(self.cfg.approach.max_tilt_deg):
@@ -220,7 +235,8 @@ class Mission:
     def land_response(self, ok, now):
         if self.phase == "LANDING":
             if not ok or now - self.land_at >= min(2.0, self.route.landing):
-                self.fail("landing RPC rejected or unconfirmed")
+                self.fail("ground disarm RPC rejected or unconfirmed" if self.offboard_disarm
+                          else "landing RPC rejected or unconfirmed")
             else:
                 self.land_accepted = True
 
@@ -256,7 +272,10 @@ class Mission:
         if not (self.armed and self.mode == "OFFBOARD" and (self.ready or self.phase in SWITCH)
                 and self._fresh("pose", now, ros, 0.5) and self._fresh("velocity", now, ros, 0.5)):
             return self.fail("control or navigation unavailable")
-        if self.guide:
+        if self.touchdown_at is not None:
+            if now - self.touchdown_at >= self.route.landing:
+                return self.fail("OFFBOARD touchdown timeout")
+        elif self.guide:
             reason = self.guide.check_timeout(now)
             if reason:
                 return self.fail(reason)
@@ -278,9 +297,10 @@ class Mission:
         nav = Nav(*self.pose, self.speed)
         if self.phase == "ROUTE":
             if elapsed >= self.route.waypoint:
-                if self.accepted and self.ctrl == "POSE_CTRL":
+                if self.cfg.autoland and self.accepted and self.ctrl == "POSE_CTRL":
                     return self._land(now, ros, emergency=True)
-                return self.fail("waypoint timeout")
+                return self.fail("waypoint timeout" if self.cfg.autoland else
+                                 "waypoint timeout, autoland disabled, no landing target")
             if settled:
                 if self.index + 1 < len(self.route.waypoints):
                     self.index += 1
@@ -313,7 +333,8 @@ class Mission:
             self.phase, self.switch_at, self.switched = "RESUMING", now, False
             return Command("RESUME")
         if self.phase == "RESUMING" and self.ctrl == "HOVER" and self.ready:
-            self.phase = "TRACK" if self.guide.lock else "COARSE"
+            self.phase = "TOUCHDOWN" if self.touchdown_at is not None else (
+                "TRACK" if self.guide.lock else "COARSE")
             self.switch_at, self.stream_owned, self.stream_at = now, False, -INF
             self.guide.hints.clear()
             self.guide.last_sample = ros
@@ -321,12 +342,14 @@ class Mission:
             return self._track(now, ros_ns, ros)
 
     def _track(self, now, ros_ns, ros):
-        if self.landed_state != AIR:
+        if self.phase != "TOUCHDOWN" and self.landed_state != AIR:
             return self.fail("airborne state lost during approach")
         if not self.stream_owned and now - self.switch_at >= 0.75:
             return self.fail("controller did not accept " + STREAM[self.phase])
         nav = Nav(*self.pose, self.speed)
         fresh = all(self._fresh(k, now, ros, 0.25) for k in ("pose", "velocity"))
+        if self.phase == "TOUCHDOWN":
+            return self._touchdown(nav, fresh, now, ros_ns, ros)
         if self.phase == "COARSE":
             kind, payload = "VELOCITY", STOP
             if self.stream_owned:
@@ -348,11 +371,73 @@ class Mission:
             else:
                 self.decision = self.guide.track(nav, self.stamps["pose"], fresh=fresh)
                 if self.decision.action == "LAND":
-                    return self._land(now, ros)
+                    if self.cfg.autoland:
+                        return self._land(now, ros)
+                    # The same stable handoff gate applies to both routes. Base
+                    # requires an explicit pause/resume to leave POSE_REF.
+                    self.lowest = self.decision.height
+                    self.touchdown_at = now
+                    self.pause_from = self.ctrl
+                    self.phase, self.switch_at, self.switched = "PAUSING", now, False
+                    self.decision = None
+                    return Command("HOVER")
                 payload = self.decision.reference
+        return self._stream(kind, payload, now, ros_ns)
+
+    def _stream(self, kind, payload, now, ros_ns):
         if now - self.stream_at >= 0.045 and ros_ns > self.stream_stamp:
             self.stream_at, self.stream_stamp = now, ros_ns
             return Command(kind, (ros_ns, payload))
+
+    def disarm_allowed(self, now, ros):
+        """Recheck when dispatching the single, non-forced MAVROS disarm."""
+        p = self.cfg.approach
+        if (self.cfg.autoland or self.phase not in ("TOUCHDOWN", "LANDING")
+                or not self.guide or not self.guide.lock or self.descent_ros is None
+                or not self.connected or not self.armed or self.mode != "OFFBOARD"
+                or self.ctrl != "VEL_CTRL" or not self.stream_owned or not self.ready
+                or self.landed_state != GROUND or self.stamps["ground"] <= self.descent_ros
+                or self.inhibit or self.speed > p.track_max_speed_mps
+                or not all(self._fresh(k, now, ros, t) for k, t in (
+                    ("pose", .25), ("velocity", .25), ("ground", 1.25), ("fcu", 2.5)))
+                or now - min(self.times["state"], self.times["ready"]) >= .5):
+            return False
+        # final_xy_tolerance_m gates the start of the final descent. Once
+        # grounded, do not wait for airborne alignment again. _check_landing
+        # still latches excursions beyond the pusher's actual capture radius.
+        height = self.pose[2] - self.guide.lock.center[2]
+        return 0 <= height <= self.cfg.disarm_height_m and self.pose[4] <= math.radians(p.max_tilt_deg)
+
+    def _touchdown(self, nav, fresh, now, ros_ns, ros):
+        if not fresh or self.inhibit:
+            return self.fail(self.inhibit or "stale navigation during OFFBOARD touchdown")
+        self.decision = self.guide.touchdown(nav)
+        if self.decision.height < 0:
+            return self.fail("below locked board plane without touchdown")
+        if self.landed_state == GROUND:
+            if not self.disarm_allowed(now, ros):
+                return self.fail(f"ground report outside disarm interlocks: height={self.decision.height:.3f} "
+                                 f"limit={self.cfg.disarm_height_m:.3f} xy={self.decision.error:.3f} "
+                                 f"speed={self.speed:.3f}")
+            self.offboard_disarm = True
+            self.phase, self.land_at, self.land_ros = "LANDING", now, ros
+            return Command("DISARM")
+        if self.landed_state != AIR:
+            return self.fail("unknown ground state during OFFBOARD touchdown")
+        payload = self.decision.velocity if self.stream_owned else STOP
+        command = self._stream("VELOCITY", payload, now, ros_ns)
+        if command and payload[2] < 0 and self.descent_ros is None:
+            self.descent_ros = ros
+        return command
+
+    def brake_on_failure(self, now, ros_ns):
+        """Cancel a still-live descent instead of waiting for the base velocity watchdog."""
+        if (self.phase == "FAILED" and self.descent_ros is not None and self.stream_owned
+                and self.ctrl == "VEL_CTRL" and self.ready and self.connected and self.armed
+                and self.mode == "OFFBOARD" and ros_ns > self.stream_stamp
+                and self._fresh("fcu", now, ros_ns * 1e-9, 2.5)
+                and now - min(self.times["state"], self.times["ready"]) < .5):
+            return Command("VELOCITY", (ros_ns, STOP))
 
     def _landing(self, now, servo_ready):
         if now - self.land_at >= self.route.landing:
@@ -361,7 +446,7 @@ class Mission:
             if now - self.land_at >= 2.0:
                 self.fail("landing RPC timeout")
             return
-        if self.ctrl != "LANDED":
+        if self.ctrl != self.terminal_state:
             return
         if self.emergency:
             return self.fail("waypoint timeout, contingency landing confirmed")
@@ -458,11 +543,16 @@ class Mission:
         if not self.emergency and not self._fresh("pose", now, ros, 0.5):
             self.inhibit = "landing pose unavailable"
         if self.phase == "LANDING":
-            return self._landing(now, servo_ready)
+            self._landing(now, servo_ready)
+            if (self.offboard_disarm and self.phase == "LANDING" and self.armed
+                    and self.ctrl == "VEL_CTRL" and self.ready):
+                # FCU status can lag the command ACK. Never repeat DISARM.
+                return self._stream("VELOCITY", STOP, now, ros_ns)
+            return
         if self.phase == "DELAY":
             if self.inhibit:
                 return self.fail(self.inhibit)
-            if self.armed or self.ctrl != "LANDED" or self.landed_state != GROUND or not servo_ready:
+            if self.armed or self.ctrl != self.terminal_state or self.landed_state != GROUND or not servo_ready:
                 return self.fail("lost interlock during pusher delay")
             deadline = self.delay_at + self.cfg.release.post_disarm_delay_s
             # Require post-delay updates, not only cached pre-delay status.

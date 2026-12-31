@@ -16,6 +16,7 @@ import rospy
 import yaml
 from geometry_msgs.msg import PoseStamped, TwistStamped
 from mavros_msgs.msg import ExtendedState, PositionTarget, State
+from mavros_msgs.srv import CommandBool
 from std_msgs.msg import Bool, String, Time
 from std_srvs.srv import Trigger
 
@@ -30,6 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HOME = Path(os.environ["ROS_HOME"])
 VEHICLE = HOME / "test vehicle"
 MOUNT = [.09, 0., -.11, 0., .70710678, 0., .70710678]
+OFFBOARD_TEST = os.environ.get("INLET_LAUNCH_TEST") == "--offboard"
 
 
 def write(path, data):
@@ -54,11 +56,28 @@ def setup():
         projection_matrix=dict(data=np.column_stack((K, np.zeros(3))).flatten().tolist())))
     station = Station(Board.load(template("board.yaml")), ROOT / "src/inlet_vision/markers")
     camera = Camera(SIZE, K, [0]*5, "plumb_bob", MOUNT[:3], DOWN)
-    assert cv2.imwrite(str(HOME / "test.png"), station.render(camera, np.array([.09, -.04, -1.]), .19))
+    assert cv2.imwrite(str(HOME / "test.png"), station.render(camera, np.array([.09, -.04, -1.5]), .19))
     write(HOME / "sensors.yaml", dict(vehicle=str(VEHICLE)))
     write(HOME / "waypoints.yaml", dict(waypoints=[[0., 0., 1.]], startup_timeout=6.))
     write(HOME / "mission.yaml", dict(read_yaml(template("mission.yaml")),
-                                      physical_verified=True, release_enabled=False))
+                                      physical_verified=True, release_enabled=False, autoland=not OFFBOARD_TEST))
+
+
+def mavros():
+    """Report disarmed on ground. Any arm or disarm command during WAIT fails the test."""
+    rospy.init_node("mavros")
+    state = rospy.Publisher("/mavros/state", State, queue_size=1)
+    ground = rospy.Publisher("/mavros/extended_state", ExtendedState, queue_size=1)
+    def reject(_):
+        (HOME / "unexpected_command").touch()
+        return False, 2
+    rospy.Service("/mavros/cmd/arming", CommandBool, reject)
+    fcu, landed = State(connected=True, armed=False, mode="POSCTL"), ExtendedState(landed_state=1)
+    while not rospy.is_shutdown():
+        fcu.header.stamp = landed.header.stamp = rospy.Time.now()
+        state.publish(fcu)
+        ground.publish(landed)
+        time.sleep(.05)
 
 
 def controller():
@@ -72,6 +91,8 @@ def controller():
     data = {"/mavros/state": fcu, "/mavros/extended_state": ground, "/mavros/local_position/pose": pose,
             "/mavros/local_position/velocity_local": speed, "/uav_ctrl/state": String(data="WAIT_OFFBOARD"),
             "/uav_ctrl/ready": Bool(data=False)}
+    if OFFBOARD_TEST:
+        del data["/mavros/state"], data["/mavros/extended_state"]
     pubs = [(rospy.Publisher(topic, type(msg), queue_size=1), msg) for topic, msg in data.items()]
     handles = [rospy.Publisher("/mavros/setpoint_raw/local", PositionTarget, queue_size=1)]
     handles += [rospy.Publisher("/uav_ctrl/" + name + "_stamp", Time, queue_size=1)
@@ -83,7 +104,8 @@ def controller():
     handles += [rospy.Subscriber("/uav_ctrl/" + name, kind, unexpected)
                 for name, kind in (("cmd_pose", PoseStamped), ("cmd_pose_ref", PoseStamped),
                                    ("cmd_vel", TwistStamped), ("goal_heartbeat", Time))]
-    handles += [rospy.Service("/uav_ctrl/" + name, Trigger, unexpected) for name in ("hover", "resume", "land")]
+    names = ("hover", "resume") if OFFBOARD_TEST else ("hover", "resume", "land")
+    handles += [rospy.Service("/uav_ctrl/" + name, Trigger, unexpected) for name in names]
     while not rospy.is_shutdown():
         fcu.header.stamp = ground.header.stamp = pose.header.stamp = speed.header.stamp = rospy.Time.now()
         for pub, msg in pubs:
@@ -105,7 +127,9 @@ def exercise():
     physical = ["bash", "start_physical.sh", *common, "--config", str(HOME / "mission.yaml"),
                 "--waypoints", str(HOME / "waypoints.yaml")]
     # Probe the physical configurations without a master, including the strictly optional bridge.
-    assert "servo:=false" in run([*physical, "--check"])
+    output = run([*physical, "--check"])
+    assert "servo:=false" in output
+    assert ("autoland=false" if OFFBOARD_TEST else "autoland=true") in output
     enabled = dict(read_yaml(HOME / "mission.yaml"), release_enabled=True)
     write(HOME / "enabled.yaml", enabled)
     check = [*physical, "--check", "--config", str(HOME / "enabled.yaml")]
@@ -160,6 +184,10 @@ def exercise():
             assert task.poll() is None and "phase=ROUTE" not in log.read_text(), log.read_text()
             pubs = dict(graph.getSystemState()[0])
             assert pubs.get("/inlet/observation") == ["/inlet_detector"] and "/inlet/phase" in pubs
+            if OFFBOARD_TEST:
+                services = dict(graph.getSystemState()[2])
+                assert "/uav_ctrl/land" not in services and services["/mavros/cmd/arming"] == ["/mavros"]
+                print("[launchers] PASS OFFBOARD ready without LAND service")
             if serial:
                 assert pubs.get("/uav_servo/ack") == ["/uav_servo_serial"]
                 assert pubs["/uav_servo/command"] == pubs["/inlet/phase"]
@@ -191,6 +219,14 @@ if __name__ == "__main__":
             or not (HOME / "capture.py").is_file()):
         raise RuntimeError("Use bash tests/run_launchers.sh")
     if sys.argv[1:] == ["controller"]:
-        controller()
+        mock = subprocess.Popen([sys.executable, __file__, "mavros"]) if OFFBOARD_TEST else None
+        try:
+            controller()
+        finally:
+            if mock is not None:
+                mock.terminate()
+                mock.wait(timeout=5)
+    elif sys.argv[1:] == ["mavros"]:
+        mavros()
     else:
         exercise()

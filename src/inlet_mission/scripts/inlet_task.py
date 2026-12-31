@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from geometry_msgs.msg import PoseStamped, TwistStamped
 from mavros_msgs.msg import State, ExtendedState
+from mavros_msgs.srv import CommandBool
 import rosgraph
 import rospy
 from std_msgs.msg import Bool, String, Time, Int32MultiArray, Int32
@@ -39,8 +40,14 @@ def check_graph(sim, cfg):
     if not graph.getParam("/uav_ctrl_node/goal_heartbeat_timeout") > 0:
         raise ValueError("controller heartbeat watchdog must be enabled")
     base = "/inlet_sim/servo" if sim else "/uav_servo"
-    publishers, subscribers, _ = graph.getSystemState()
+    publishers, subscribers, services = graph.getSystemState()
     pubs, subs = dict(publishers), dict(subscribers)
+    if not cfg.autoland:
+        if dict(services).get("/mavros/cmd/arming") != ["/mavros"]:
+            raise ValueError("OFFBOARD 触地上锁需要 MAVROS 的 /mavros/cmd/arming")
+        for topic in ("/mavros/state", "/mavros/extended_state"):
+            if pubs.get(topic) != ["/mavros"]:
+                raise ValueError("请核对 MAVROS 状态来源 " + topic)
     if sim and any(pubs.get("/iris/camera/rgb/"+name) != ["/gazebo"]
                    for name in ("image_raw", "camera_info")):
         raise ValueError("SITL needs the native Gazebo downward RGB camera and calibration")
@@ -86,6 +93,7 @@ def pose_message(goal):
 class Adapter:
     def __init__(self, route, cfg, servo, *, manual_start=False):
         self.lock = threading.RLock()
+        self.disarm_sent = False
         self.core = Mission(route, cfg, time.monotonic(), secrets.randbelow(2147483647) + 1,
                             manual_start=manual_start)
         self.status = rospy.Publisher("/inlet/phase", String, queue_size=5, latch=True)
@@ -94,7 +102,11 @@ class Adapter:
         self.beats = rospy.Publisher("/uav_ctrl/goal_heartbeat", Time, queue_size=1)
         self.velocity = rospy.Publisher("/uav_ctrl/cmd_vel", TwistStamped, queue_size=1)
         self.services = {name: rospy.ServiceProxy("/uav_ctrl/"+name.lower(), Trigger)
-                         for name in ("HOVER", "RESUME", "LAND")}
+                         for name in ("HOVER", "RESUME")}
+        if cfg.autoland:
+            self.services["LAND"] = rospy.ServiceProxy("/uav_ctrl/land", Trigger)
+        else:
+            self.services["DISARM"] = rospy.ServiceProxy("/mavros/cmd/arming", CommandBool)
         self.servo = self.acks = None
         if cfg.release_enabled:
             self.servo = rospy.Publisher(servo+"/command", Int32MultiArray, queue_size=1, latch=False)
@@ -167,13 +179,28 @@ class Adapter:
         with self.lock:
             if self.core.phase != phase or rospy.is_shutdown():
                 return
+            if kind == "DISARM":
+                if (self.disarm_sent or not self.core.offboard_disarm or phase != "LANDING"
+                        or not self.core.disarm_allowed(time.monotonic(), rospy.Time.now().to_sec())):
+                    self.core.fail("ground disarm interlocks changed before RPC")
+                    return
+                self.disarm_sent = True
+                rospy.loginfo("[inlet] ON_GROUND height=%.4f m limit=%.3f m, request normal disarm",
+                              self.core.pose[2] - self.core.guide.lock.center[2],
+                              self.core.cfg.disarm_height_m)
         try:
-            ok = self.services[kind]().success
+            if kind == "DISARM":
+                # Normal disarm only. The FCU keeps its own safety checks.
+                reply = self.services[kind](value=False)
+                ok = reply.success and reply.result == 0
+                rospy.loginfo("[inlet] disarm ACK success=%s result=%d", reply.success, reply.result)
+            else:
+                ok = self.services[kind]().success
         except (rospy.ServiceException, rospy.ROSException, OSError) as exc:
             rospy.logerr("[inlet] %s service: %s", kind, exc)
             ok = False
         with self.lock:
-            if kind == "LAND":
+            if kind in ("LAND", "DISARM"):
                 self.core.land_response(ok, time.monotonic())
             else:
                 self.core.switch_response(phase, ok, time.monotonic())
@@ -214,8 +241,8 @@ class Adapter:
     def run(self):
         phase = decision = None
         last_wait, last_report, last_track = (), -math.inf, -math.inf
-        for name in self.services:
-            rospy.wait_for_service("/uav_ctrl/"+name.lower(), timeout=min(2., self.core.route.startup))
+        for service in self.services.values():
+            service.wait_for_service(timeout=min(2., self.core.route.startup))
         while not rospy.is_shutdown():
             with self.lock:
                 links = all(t.get_num_connections() for t in [self.poses, self.beats, self.velocity, self.references, *self.receipts])
@@ -228,17 +255,19 @@ class Adapter:
                     rospy.loginfo("[inlet] 系统就绪，等待遥控器解锁并切入 OFFBOARD")
                 current = self.core.decision
                 if current and (not decision or current.action != decision.action
-                                or (self.core.phase == "TRACK" and now - last_track >= 2.)):
+                                or (self.core.phase in ("TRACK", "TOUCHDOWN") and now - last_track >= 1.)):
                     last_track = now
                     decision = self.core.decision
                     if decision.action == "ACQUIRED":
                         guide = self.core.guide
-                        rospy.loginfo("[inlet] LOCK map=(%.4f, %.4f, %.4f) U=%.2f deg frames=%d",
+                        rospy.loginfo("[inlet] LOCK map=(%.4f, %.4f, %.4f) heading=%.2f deg frames=%d",
                                       *guide.lock.center, math.degrees(guide.lock.yaw), len(guide.samples))
                     detail = decision.detail
                     if current.reference:
                         detail = "speed=%.3f m/s ref_z=%.3f m samples=%d %s" % (
                             self.core.speed, current.reference[2], self.core.guide.nav_count, detail)
+                    elif current.action == "TOUCHDOWN":
+                        detail = "speed=%.3f m/s ground=%d" % (self.core.speed, self.core.landed_state)
                     rospy.loginfo("[inlet] %s error=%.4f m height=%.3f m yaw_error=%.2f deg %s",
                                   decision.action, decision.error, decision.height,
                                   math.degrees(decision.yaw_error), detail)
@@ -254,6 +283,9 @@ class Adapter:
                         rospy.loginfo("[inlet] WAIT 未就绪项  %s", " | ".join(reasons))
                         last_wait, last_report = reasons, now
                 if self.core.done:
+                    brake = self.core.brake_on_failure(now, rospy.Time.now().to_nsec())
+                    if brake and not rospy.is_shutdown():
+                        self.dispatch(brake)
                     level = rospy.loginfo if phase == "COMPLETE" else rospy.logerr
                     level("[inlet] %s", self.core.reason)
                     return 0 if phase == "COMPLETE" else 1
@@ -286,6 +318,7 @@ def main():
         profile = servo_profile(vehicle=args.vehicle, sim=args.sim, snapshot=snapshot)
         cfg = cfg.with_servo(profile)
     route = Route.load(waypoints)
+    print("[inlet] " + cfg.landing_description, flush=True)
     print("[inlet] release_enabled=" + str(cfg.release_enabled).lower()
           + ("，降落上锁后延时投放" if cfg.release_enabled else "，降落上锁后结束，禁止投放"), flush=True)
     servo = check_graph(args.sim, cfg)

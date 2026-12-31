@@ -3,6 +3,8 @@ physical_verified: false
 # 启用后，实机从 base 机体的 servo/servo.yaml 取参数，仿真使用 base 的模拟档案。
 release_enabled: true         # false 时仍飞航线并视觉降落，上锁后结束，不连接或控制舵机
 sim_auto_start: true          # 仅仿真。false 时保持锁桨，另开终端执行 bash start_sim.sh --start
+autoland: true                # true 交给 PX4 LAND，false 在 OFFBOARD 下继续下降至触地
+disarm_height_m: 0.21         # 仅 false。base_link 距码面上限（脚高约 0.18 m + 0.03 m 余量），还须 ON_GROUND
 station: FI675
 approach:
   timeout_s: 40.0              # 从末点稳定到四码锁定的最长期限
@@ -17,26 +19,27 @@ approach:
   max_pose_step_m: 0.10        # 控制权交接、粗调和跟踪时相邻 map 位姿的最大三维位移
   max_yaw_step_deg: 12.0       # 控制权交接、粗调和跟踪时相邻 map 位姿的最大航向变化
   capture_radius_m: 0.38       # 相对末点实测位置的最大水平修正范围
-  xy_gain: 1.40                # 仅锁定前，水平取景误差到速度的增益
+  xy_gain: 1.40                # 粗调、OFFBOARD 末段的水平误差到速度增益
   max_xy_mps: 0.20             # 水平参考点推进限速，也限制粗对准
   max_descent_mps: 0.14        # Z 位置参考下降限速，不代表实测速度
+  touchdown_speed_mps: 0.30    # 仅 false 末段的下降速度指令，须与 PX4 着陆检测配置匹配
   max_yaw_rate_deg_s: 15.0
   xy_tolerance_m: 0.080        # 开始或恢复下降的水平容差
   pause_xy_m: 0.110            # 下降中超出此范围才暂停降高，保持水平对准
-  final_xy_tolerance_m: 0.070  # 交给 PX4 LAND 前的水平容差
+  final_xy_tolerance_m: 0.070  # 进入 LAND 或 OFFBOARD 末段前的水平容差
   yaw_tolerance_deg: 5.0       # 首次下降前校正，下降后不再控制航向
   max_speed_mps: 0.085         # 仅用于视觉锁定前的三维速度检查
   track_max_speed_mps: 0.12    # 开始、恢复下降和交接前的三维速度上限
   track_stable_time_s: 0.35    # 锁定后连续稳定时长，仍要求 stable_frames 个独立位姿
-  track_timeout_s: 40.0        # 从锁定到发出降落请求的独立期限
+  track_timeout_s: 40.0        # 从四码锁定到末段交接的独立期限
   max_tilt_deg: 10.0
   min_height_m: 0.48           # base_link 高于码平面的最小引导高度
-  handoff_height_m: 0.62       # 位置参考停在这里，实测高度、速度、水平误差均合格才 LAND
+  handoff_height_m: 0.62       # 位置参考停在这里，稳定后交给 LAND 或 OFFBOARD 末段
   max_height_m: 1.65
-  align_yaw: true              # 开启时机头沿 U 方向再加下列角度
+  align_yaw: true              # 机头沿平台 +X 方向再加下列角度
   yaw_offset_deg: 0.0
 release:
-  post_disarm_delay_s: 5.0     # 确认 LANDED + 已上锁 + ON_GROUND 后，连续等待推杆校位
+  post_disarm_delay_s: 5.0     # 确认本轮着地、已上锁和 ON_GROUND 后，连续等待推杆校位
   capture_radius_m: 0.15       # 交接后投放口偏移上限，须按推杆有效收拢范围设置
   max_rebound_m: 0.20          # 交接后估计高度反弹或低于码平面的异常量
   landed_max_height_m: 0.35    # 落地时 base_link 离码平面的高度上限，含估计余量

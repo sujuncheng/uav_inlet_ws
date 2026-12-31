@@ -86,8 +86,8 @@ class LocalConfigTest(unittest.TestCase):
             load_target(False, None, None)
         sim, _ = load_target(True, None, None)
         field, _ = load_target(False, paths.template("board.yaml"), None)
-        self.assertEqual((sim.station, sim.symbol_size_m), ("FI675", .0525))
-        self.assertEqual((field.station, field.symbol_size_m), ("FI675", .050))
+        self.assertEqual((sim.station, sim.symbol_size_m), ("FI675", .126))
+        self.assertEqual((field.station, field.symbol_size_m), ("FI675", .126))
         bad.unlink()
         bad.symlink_to("missing.yaml")
         with self.assertRaises(ValueError):
@@ -112,7 +112,7 @@ class LocalConfigTest(unittest.TestCase):
         self.write("simulation.yaml", cfg)
         self.write("sim/waypoints.yaml", {"waypoints": [[1., 1., 1.2]]})
         board = read_yaml(paths.template("sim/board.yaml"))
-        board.update(radius_lr_m=.09)
+        board["centers_m"]["U"][1] = .228
         self.write("sim/board.yaml", board)
         mission = read_yaml(paths.template("mission.yaml"))
         mission.update(sim_auto_start=False, physical_verified=True)
@@ -122,7 +122,7 @@ class LocalConfigTest(unittest.TestCase):
         center, yaw = sim_target_pose()
         self.assertAlmostEqual(center[2], -.699)
         self.assertEqual(yaw, 7.)
-        self.assertEqual(load_target(True, None, None)[0].radius_lr_m, .09)
+        self.assertEqual(load_target(True, None, None)[0].centers["U"].imag, .228)
         self.assertEqual(load_target(False, None, None)[1].release.post_disarm_delay_s, 9.)
         run = self.root / "session"
         run.mkdir()
@@ -153,7 +153,8 @@ class LocalConfigTest(unittest.TestCase):
             "camera_matrix": {"data": k.flatten().tolist()},
             "distortion_coefficients": {"data": d},
             "rectification_matrix": {"data": [1., 0., 0., 0., 1., 0., 0., 0., 1.]},
-            "projection_matrix": {"data": [1000., 0., 800., 0., 0., 1000., 600., 0., 0., 0., 1., 0.]}})
+            "projection_matrix": {"data": [k[0, 0].item(), 0., k[0, 2].item(), 0., 0., k[1, 1].item(),
+                                            k[1, 2].item(), 0., 0., 0., 1., 0.]}})
         self.write(camera / "extrinsics.yaml", dict(mount_xyz_q=mount))
         self.write("sensors.yaml", dict(vehicle=str(vehicle)))
         return camera
@@ -212,14 +213,14 @@ class LocalConfigTest(unittest.TestCase):
         self.assertIn("raw_only:=false", self.check())
         with contextlib.redirect_stdout(io.StringIO()):
             data, pose = read_camera()
-            self.assertEqual(data[0], (1600, 1200))
+            self.assertEqual(data[0], (1920, 1080))
             self.assertAlmostEqual(pose[0], .108)
         cfg = read_yaml(source)
         for bad, reason in [({"calibration_file": ""}, "intrinsics.yaml"),
                             ({"calibration_file": "missing.yaml"}, "missing.yaml"),
                             ({"extrinsics_file": ""}, "mount_xyz_q"),
                             ({"publish_tf": False}, "publish_tf"),
-                            ({"width": 1920}, "分辨率"), ({"info_topic": "/down/raw"}, "重名")]:
+                            ({"width": 1600}, "分辨率"), ({"info_topic": "/down/raw"}, "重名")]:
             self.write(source, dict(cfg, **bad))
             self.check(error=reason)
         self.write(source, cfg)

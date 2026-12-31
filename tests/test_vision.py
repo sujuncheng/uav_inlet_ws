@@ -36,7 +36,7 @@ class VisionTest(unittest.TestCase):
         center = np.array([0.063, -0.046, 0.12])
         for yaw, attitude, height, visible in [
                 (0., (0., 0., 0.), 1., "UDLR"), (0.42, (0.06, -0.05, -0.2), 1.12, "UDLR"),
-                (-2.94, (0, 0, 0.8), 0.92, "ULR"), (2.98, (0, 0, 0), 0.99, "UDL"),
+                (-2.94, (0, 0, 0.8), 1.35, "ULR"), (2.98, (0, 0, 0), 0.99, "UDL"),
                 (1.7, (0, 0, 0), 1.1, "DLR"), (-1.2, (0, 0, 0), 1.1, "UDR")]:
             with self.subTest(yaw=yaw, visible=visible):
                 c = camera((0.035, -0.013, height), attitude)
@@ -59,6 +59,35 @@ class VisionTest(unittest.TestCase):
         np.testing.assert_allclose(result.center, center, atol=1e-5)
         self.assertAlmostEqual(result.yaw, -2.34, places=5)
 
+    def test_corner_layout_keeps_true_heading_at_nominal_mount_with_motion_blur(self):
+        # Field camera 90 mm forward, 110 mm down. The body is 90 mm behind
+        # the hole and 1.50 m above the board; yaw is along the front edge normal.
+        c = camera((0., 0., 1.39))
+        for angle in (-10, 10):
+            with self.subTest(angle=angle):
+                yaw = math.radians(angle)
+                raw = self.station.render(c, np.zeros(3), yaw)
+                blurred = cv2.filter2D(raw, -1, np.ones((1, 5), np.float32) / 5)
+                found = estimate(self.board, c, detect(blurred, self.board, retry_empty=True))
+                self.assertEqual(found.mask, 15)
+                np.testing.assert_allclose(found.center, np.zeros(3), atol=.008)
+                self.assertAlmostEqual(found.yaw, yaw, delta=math.radians(.5))
+
+    def test_individually_measured_centers_locate_hole_not_label_centroid(self):
+        from dataclasses import replace
+        centers = dict(self.board.centers_m, U=[.222, .225], L=[-.24, .222])
+        board = replace(self.board, centers_m=centers)
+        c = camera((.01, .04, 1.4))
+        pairs = []
+        for key, xy in centers.items():
+            pts = np.asarray(xy) + .063 * np.array([[1,1], [1,-1], [-1,-1], [-1,1]])
+            pairs.append((board.payload(key), c.project(np.column_stack((pts, np.zeros(4))))))
+        fix = estimate(board, c, pairs)
+        np.testing.assert_allclose(fix.center, np.zeros(3), atol=1e-8)
+        self.assertAlmostEqual(fix.yaw, 0.)
+        with self.assertRaises(ValueError):
+            estimate(self.board, c, pairs)
+
     def test_empty_retry_is_bounded_and_never_combines_two_reads(self):
         image = np.zeros((60, 80), np.uint8)
         poly = np.array([[9., 9.], [27., 9.], [27., 27.], [9., 27.]])
@@ -77,7 +106,7 @@ class VisionTest(unittest.TestCase):
             self.assertEqual(read.call_count, 1)  # duplicate ids stay invalid
 
     def test_wrong_duplicate_incomplete_and_damaged(self):
-        c = camera()
+        c = camera((0., 0., 1.39))
         image = self.station.render(c, np.zeros(3), 0.0)
         pairs = sorted(detect(image), key=lambda pair: pair[0])
         self.assertEqual(len(pairs), 4)

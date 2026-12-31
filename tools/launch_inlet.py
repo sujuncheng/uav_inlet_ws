@@ -37,6 +37,7 @@ class PhysicalPlan:
     task: list
     startup: float
     release: bool
+    autoland: bool
 
 
 def camera_plan(args, calibrated):
@@ -97,6 +98,7 @@ def physical_plan(args, cam, board_path, board):
     waypoints = config_path("waypoints.yaml", explicit=args.waypoints)
     print(f"[inlet] mission={config}  waypoints={waypoints}")
     cfg = Settings.load(config)
+    print("[inlet] " + cfg.landing_description)
     if cfg.station != board.station:
         raise ValueError("任务与码板的 station 不一致")
     route = Route.load(waypoints)
@@ -125,7 +127,7 @@ def physical_plan(args, cam, board_path, board):
                    "servo:=" + str(cfg.release_enabled).lower()]
     task_cmd = ["rosrun", "inlet_mission", "inlet_task.py", "--physical", "--vehicle", str(vehicle),
                 "--waypoints", str(waypoints), "--config", str(config)]
-    return PhysicalPlan(platform_cmd, sensors_cmd, task_cmd, route.startup, cfg.release_enabled)
+    return PhysicalPlan(platform_cmd, sensors_cmd, task_cmd, route.startup, cfg.release_enabled, cfg.autoland)
 
 
 def vision(args, board):

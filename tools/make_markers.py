@@ -29,7 +29,7 @@ from inlet_vision.config_paths import config_path  # noqa: E402
 from inlet_vision.decode import detect  # noqa: E402
 
 INK, MUTED, TEAL, LIGHT = "#102D3C", "#425E6B", "#006F69", "#D0DFE1"
-WORDS = {"U": "上方", "D": "下方", "L": "左侧", "R": "右侧"}
+WORDS = {"U": "前左", "D": "后右", "L": "后左", "R": "前右"}
 
 
 def font_path():
@@ -124,37 +124,50 @@ def make_pdf(board, matrices, output, font):
         return f"{value:.2f}".rstrip("0").rstrip(".")
 
     frame(1)
-    text(15, 37, "进料口四码定位", 25)
-    text(15, 47, "俯视安装图    /    示意图请勿剪贴，码贴见后四页", 12, MUTED)
-    rate = 128 / (max(board.radius_ud_m, board.radius_lr_m)*2 + board.paper_m)
+    text(15, 35, "四角码贴安装图", 24)
+    text(15, 45, "俯视示意    /    台面 675 × 675 mm    /    仅剪贴第 2 至 5 页", 11, MUTED)
+    rate = 118 / .675
     small = rate * board.paper_m
-    line(25, 119, 185, 119)
-    line(105, 54, 105, 184)
+    c.setStrokeColor(HexColor(MUTED))
+    c.setLineWidth(0.32*mm)
+    c.rect(46*mm, (297-178)*mm, 118*mm, 118*mm, fill=0)
+    text(105, 56, "机头朝前    +X", 11, TEAL, align="center")
+    text(105, 184, "检修门侧", 11, TEAL, align="center")
+    # Top-view rails and parked bars, in the same FLU frame as Gazebo.
+    def plan_line(x1, y1, x2, y2, color, width):
+        line(105-y1*rate, 119-x1*rate, 105-y2*rate, 119-x2*rate, color, width*rate)
+
+    for sign in (-1, 1):
+        plan_line(sign*.125, .048, sign*.325, .048, LIGHT, .005)
+        plan_line(.048, sign*.125, .048, sign*.325, LIGHT, .005)
+        plan_line(sign*.201775, -.125, sign*.201775, .125, MUTED, .018)
+        plan_line(-.125, sign*.252782, .125, sign*.252782, MUTED, .018)
+    line(105, 78, 105, 65, TEAL, .6)
+    for x in (102, 108):
+        line(x, 69, 105, 65, TEAL, .6)
     for d, loc in board.centers.items():
         x, y = 105 - loc.imag*rate, 119 - loc.real*rate
         draw_code(x-small/2, y-small/2, small, matrices[d])
         c.setStrokeColor(HexColor(LIGHT))
         c.setLineWidth(0.25*mm)
         c.rect((x-small/2)*mm, (297-y-small/2)*mm, small*mm, small*mm, fill=0)
-        if d in "UD":
-            text(x+small/2+3, y+1.5, d + "  " + WORDS[d], 11, TEAL)
-        else:
-            text(x, y-small/2-3, d + "  " + WORDS[d], 11, TEAL, align="center")
-    radius = min(13, rate * (min(board.radius_ud_m, board.radius_lr_m)-board.paper_m/2)*0.72)
+        text(31 if loc.imag > 0 else 179, y+1.5, d + "  " + WORDS[d], 12, TEAL, align="center")
     c.setFillColor(HexColor(INK))
-    c.circle(105*mm, (297-119)*mm, radius*mm, fill=1, stroke=0)
-    if radius > 7:
-        text(105, 120.4, "进料口", 11, "#FFFFFF", align="center")
+    c.circle(105*mm, (297-119)*mm, .040*rate*mm, fill=1, stroke=0)
+    text(105, 120.2, "进料口", 9, "#FFFFFF", align="center")
     line(15, 191, 195, 191)
+    def pitch(component):
+        v = {dimension(abs(component(c)) * 1000) for c in board.centers.values()}
+        return next(iter(v)) + " mm" if len(v) == 1 else "见各页"
     for i, (label, value) in enumerate([
-            ("上、下码心距口中心", board.radius_ud_m*1000),
-            ("左、右码心距口中心", board.radius_lr_m*1000),
-            ("单张裁后边长", side)]):
+            ("码心距孔心 · 前后", pitch(lambda c: c.real)),
+            ("码心距孔心 · 左右", pitch(lambda c: c.imag)),
+            ("单张裁后边长", dimension(side) + " mm")]):
         x = 15 + i*62
         text(x, 200, label, 10, MUTED)
-        text(x, 211, dimension(value) + " mm", 17, TEAL, "Helvetica-Bold")
+        text(x, 211, value, 17, TEAL, "Helvetica-Bold" if value.isascii() else "CN")
     text(15, 227, "01    量取页脚标尺。按四角裁切线剪下整张方贴，保留白边。", 11)
-    text(15, 239, "02    俯视时检修门在下方 D 侧，机头指向 U 侧。四个码心与孔心共面。", 11)
+    text(15, 239, "02    移除旧码。机头背向检修门，指向 U 和 R 两码之间。四个码心与孔心共面。", 11)
     text(15, 251, "03    四张朝向一致。左上、右上、左下为定位方块，右下无定位方块。", 11)
     text(15, 263, "04    表面保持平整、哑光。检查推杆全行程与码贴、进料口均无干涉。", 11)
     c.showPage()
@@ -163,8 +176,10 @@ def make_pdf(board, matrices, output, font):
         frame(i)
         text(15, 36, d + "    " + WORDS[d], 23)
         text(195, 36, board.payload(d), 18, TEAL, "Helvetica-Bold", "right")
-        text(15, 45, "码心距进料口中心 %g mm    /    本页上边朝向平台 U 侧" %
-             (1000 * abs(board.centers[d])), 11, MUTED)
+        pos = board.centers[d]
+        dx = ("前" if pos.real > 0 else "后") + dimension(abs(pos.real)*1000)
+        dy = ("左" if pos.imag > 0 else "右") + dimension(abs(pos.imag)*1000)
+        text(15, 45, f"码心相对孔心    {dx} mm    {dy} mm    /    本页上边朝机头，背向检修门", 11, MUTED)
         x, y = (210-side)/2, 143-side/2
         draw_code(x, y, side, matrices[d])
         for u, sign_x in ((x, -1), (x+side, 1)):

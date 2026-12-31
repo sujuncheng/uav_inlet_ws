@@ -132,7 +132,7 @@ def station_world(site):
     return root
 
 
-def prepare(run, models, vehicle, visible, *, edge=False):
+def prepare(run, models, vehicle, visible, *, edge=False, test_offboard=False):
     # A recording may wait for the start signal for a long time. Keep the
     # scene, ROS parameters, mission and acceptance checks on one snapshot.
     for name in ("simulation.yaml", "board.yaml", "waypoints.yaml", "mission.yaml"):
@@ -144,6 +144,9 @@ def prepare(run, models, vehicle, visible, *, edge=False):
         # FOV regression. Move the entire stationary cabinet in this snapshot only.
         # All four labels remain present, some start outside the camera view.
         cfg["station"]["center_m"][0] -= 0.30
+        # At the new, higher approach the whole board remains in view. Narrow
+        # the fixture camera only for this regression to clip the far corner.
+        cfg["camera"]["focal_px"] *= 1.17
         (run / "simulation.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf8")
     board = Board.load(run / "board.yaml")
     camera_model(run, models, vehicle, cfg["camera"])
@@ -154,6 +157,8 @@ def prepare(run, models, vehicle, visible, *, edge=False):
     path = run / "mission.yaml"
     mission = read_yaml(path)
     mission.update(station=board.station, physical_verified=False)
+    if test_offboard:
+        mission["autoland"] = False
     path.write_text(yaml.safe_dump(mission, sort_keys=False), encoding="utf8")
     # Read the exact run snapshot and reject invalid flags before launching the controller.
     settings = Settings.load(path)
@@ -169,8 +174,10 @@ if __name__ == "__main__":
     parser.add_argument("vehicle")
     parser.add_argument("visible")
     parser.add_argument("--edge", action="store_true")
+    parser.add_argument("--test-offboard", action="store_true")
     args = parser.parse_args()
-    auto = prepare(args.directory, args.models, args.vehicle, args.visible, edge=args.edge)
+    auto = prepare(args.directory, args.models, args.vehicle, args.visible, edge=args.edge,
+                   test_offboard=args.test_offboard)
     # sim_session.sh has sourced the base workspace here. Validate the same
     # snapshot as the task before starting PX4, including for a manual start.
     Route.load(args.directory / "waypoints.yaml")

@@ -68,10 +68,10 @@ class BenchTest(unittest.TestCase):
         self.assertNotEqual(check.returncode, 0)
         self.assertIn("分辨率", check.stdout)
         self.config["image_width"] = SIZE[0]
-        # A 50 mm symbol at 0.89 m projects to only 30 px at this focal length.
+        # At a 1.39 m optical height the 126 mm symbol projects to only 33 px.
         for key in ("camera_matrix", "projection_matrix"):
             data = self.config[key]["data"]
-            data[0] = data[4 if key == "camera_matrix" else 5] = 540.
+            data[0] = data[4 if key == "camera_matrix" else 5] = 360.
         check = self.tool("check_view.py")
         self.assertNotEqual(check.returncode, 0)
         self.assertIn("码边过小", check.stdout)

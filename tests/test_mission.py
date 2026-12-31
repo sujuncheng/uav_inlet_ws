@@ -37,13 +37,13 @@ class Rig:
             m.controller("state", self.ctrl, now)
             m.controller("ready", flight, now)
         if "fcu" not in skip:
-            mode = "POSCTL" if self.ctrl == "WAIT_OFFBOARD" else "AUTO.LAND"
+            mode = "POSCTL" if self.ctrl == "WAIT_OFFBOARD" else ("AUTO.LAND" if m.cfg.autoland else "OFFBOARD")
             m.fcu(True, self.armed, "OFFBOARD" if flight or self.ctrl == "PAUSED" else mode,
                   ros, ros, now)
         if "ground" not in skip:
             m.ground(self.ground, ros, ros, now)
         if "pose" not in skip:
-            pose = self.pose if self.armed else (*self.pose[:2], 0.055, *self.pose[3:])
+            pose = self.pose if self.armed or not m.cfg.autoland else (*self.pose[:2], 0.055, *self.pose[3:])
             m.position(pose, ros, ros, now)
         if "speed" not in skip:
             m.velocity(speed, ros, ros, now)
@@ -112,6 +112,190 @@ class Rig:
             if result and result.kind == "RELEASE":
                 return result
         raise AssertionError(self.m.reason)
+
+
+class TestOffboardTouchdown(unittest.TestCase):
+    def approach(self, release=True, speed=.30, limit=.21):
+        cfg = replace(CFG, autoland=False, release_enabled=release, disarm_height_m=limit,
+                      approach=replace(CFG.approach, touchdown_speed_mps=speed))
+        r = Rig(cfg, servo=release)
+        # Keep the map altitude distinct from the height above the board.
+        r.center = (0., 0., .40)
+        r.pose = (0., 0., 1.02, 0., 0.)
+        r.to_visual()
+        for _ in range(40):
+            # ExtendedState normally arrives less often than pose or speed.
+            out = r.step(skip=("ground",) if r.m.phase == "TOUCHDOWN" else ())
+            if r.m.descent_ros:
+                self.assertEqual(r.m.phase, "TOUCHDOWN")
+                self.assertEqual(out.kind, "VELOCITY")
+                self.assertEqual(out.data[1][2:], (-speed, 0.))
+                self.assertEqual(r.cmds.count("HOVER"), 2)
+                self.assertNotIn("LAND", r.cmds)
+                return r
+        self.fail((r.m.phase, r.m.reason, r.cmds))
+
+    def lower(self, r, height=.18):
+        while r.pose[2] > r.center[2] + height:
+            z = max(r.center[2]+height, r.pose[2]-.03)
+            r.pose = (.002, -.003, z, .06, .01)
+            cmd = r.step(camera=False)
+            self.assertEqual(cmd.kind, "VELOCITY", r.m.reason)
+            self.assertEqual(cmd.data[1][-1], 0.)
+            self.assertNotIn("DISARM", r.cmds)
+
+    def request(self, r):
+        self.lower(r)
+        r.ground = GROUND
+        self.assertEqual(r.step(camera=False).kind, "DISARM")
+        self.assertEqual(r.m.phase, "LANDING")
+        self.assertEqual(r.cmds.count("DISARM"), 1)
+        self.assertNotIn("LAND", r.cmds)
+
+    def test_one_request_after_ground_then_actual_disarm_and_delay(self):
+        for release in (True, False):
+            r = self.approach(release, speed=.28)
+            self.request(r)
+            r.m.land_response(True, r.t+.03)
+            for _ in range(5):
+                cmd = r.step(camera=False)
+                self.assertEqual(cmd.data[1], (0., 0., 0., 0.))
+                self.assertEqual(r.m.phase, "LANDING")
+            r.armed, r.ctrl = False, "DISARMED"
+            r.step(camera=False)
+            self.assertEqual(r.m.phase, "DELAY" if release else "COMPLETE", r.m.reason)
+            if release:
+                for _ in range(60):
+                    cmd = r.step(camera=False)
+                    if cmd and cmd.kind == "RELEASE":
+                        break
+                self.assertGreaterEqual(r.t-r.m.delay_at, r.m.cfg.release.post_disarm_delay_s)
+                r.m.ack(r.m.release_id, r.t+.04)
+            self.assertEqual(r.m.phase, "COMPLETE")
+            self.assertEqual(r.cmds.count("RELEASE"), int(release))
+            self.assertEqual(r.cmds.count("DISARM"), 1)
+            self.assertNotIn("LAND", r.cmds)
+
+    def test_height_alone_or_ground_alone_cannot_disarm(self):
+        for fault in ("air", "too_high", "limit", "jump", "moving", "tilt", "unknown", "stale", "lost"):
+            with self.subTest(fault=fault):
+                r = self.approach(limit=.17 if fault == "limit" else .21)
+                self.lower(r, .25 if fault == "too_high" else .18)
+                r.ground = AIR if fault == "air" else 0 if fault == "unknown" else GROUND
+                if fault == "jump":
+                    r.pose = (.18, 0., .58, 0., 0.)
+                if fault == "tilt":
+                    r.pose = (0., 0., .58, 0., .4)
+                r.step(dt=.28, skip=("pose",) if fault == "stale" else (),
+                       speed=.25 if fault == "moving" else 0., links=fault != "lost")
+                if fault == "air":
+                    self.assertEqual(r.m.phase, "TOUCHDOWN")
+                    r.step(dt=21., camera=False)
+                self.assertEqual(r.m.phase, "FAILED", fault)
+                self.assertFalse({"DISARM", "LAND", "RELEASE"} & set(r.cmds))
+
+    def test_ground_disarm_does_not_turn_any_disarm_into_a_landing(self):
+        for fault in ("unexpected", "rejected", "timeout", "takeover", "withdrawn", "landed", "rearm"):
+            with self.subTest(fault=fault):
+                r = self.approach()
+                if fault == "unexpected":
+                    r.ctrl, r.armed, r.ground = "DISARMED", False, GROUND
+                    r.step()
+                    self.assertNotIn("DISARM", r.cmds)
+                else:
+                    self.request(r)
+                    if fault == "timeout":
+                        r.step(dt=2.1)
+                    else:
+                        r.m.land_response(fault != "rejected", r.t+.05)
+                        r.ctrl = {"takeover": "RELEASED", "landed": "LANDED"}.get(fault, "DISARMED")
+                        r.armed, r.ground = False, AIR if fault == "withdrawn" else GROUND
+                        r.step()
+                        if fault == "rearm":
+                            r.armed = True
+                            r.step()
+                    self.assertEqual(r.cmds.count("DISARM"), 1)
+                self.assertEqual(r.m.phase, "FAILED", fault)
+                self.assertNotIn("RELEASE", r.cmds)
+
+    def test_no_autoland_on_waypoint_timeout_without_a_lock(self):
+        r = Rig(replace(CFG, autoland=False))
+        r.step()
+        for _ in range(102):
+            r.step(reached=False)
+        self.assertEqual(r.m.phase, "FAILED")
+        self.assertFalse({"DISARM", "LAND", "RELEASE"} & set(r.cmds))
+
+    def test_brake_descent_only_while_authority_is_still_held(self):
+        for fault in ("pose", "pilot", "link", "revoked", "stale"):
+            with self.subTest(fault=fault):
+                r = self.approach()
+                r.step(dt=.28, skip=("pose",))
+                self.assertEqual(r.m.phase, "FAILED")
+                now = r.t + (.6 if fault == "stale" else .01)
+                if fault == "pilot":
+                    r.m.fcu(True, True, "POSCTL", now+100, now+100, now)
+                elif fault == "link":
+                    r.m.fcu(False, True, "OFFBOARD", now+100, now+100, now)
+                elif fault == "revoked":
+                    r.m.controller("state", "RELEASED", now)
+                cmd = r.m.brake_on_failure(now, round((now+100)*1e9))
+                if fault == "pose":
+                    self.assertEqual(cmd.kind, "VELOCITY")
+                    self.assertEqual(cmd.data[1], (0., 0., 0., 0.))
+                else:
+                    self.assertIsNone(cmd)
+
+    def test_touchdown_pauses_vertical_travel_outside_xy_window(self):
+        r = self.approach()
+        for x in (.06, .12, .13, .08):
+            r.pose = (x, 0., r.pose[2], .10, 0.)
+            cmd = r.step(camera=False)
+            self.assertEqual(cmd.kind, "VELOCITY", r.m.reason)
+            vx, vy, vz, rate = cmd.data[1]
+            self.assertLess(vx, 0.)
+            self.assertLessEqual(abs(vx), r.m.cfg.approach.coarse_max_xy_mps)
+            self.assertEqual((vy, rate), (0., 0.))
+            self.assertEqual(vz, -.30 if x <= .11 else 0.)
+        self.assertNotIn("LAND", r.cmds)
+
+    def test_ground_after_xy_drift_inside_pusher_range_does_not_require_airborne_alignment(self):
+        r = self.approach(release=False)
+        self.lower(r)
+        # Ground at 94 mm offset, with a valid height and slow motion. A
+        # second 70 mm handoff check here would leave the vehicle armed.
+        r.pose = (.094, 0., .58, 0., 0.)
+        r.ground = GROUND
+        self.assertEqual(r.step(camera=False, speed=.105).kind, "DISARM")
+        r.m.land_response(True, r.t+.03)
+        r.armed, r.ctrl = False, "DISARMED"
+        r.step(camera=False)
+        self.assertEqual(r.m.phase, "COMPLETE")
+        self.assertNotIn("RELEASE", r.cmds)
+
+    def test_outside_pusher_capture_range_aborts_offboard_descent(self):
+        r = self.approach()
+        for x in (.06, .12, .16):
+            r.pose = (x, 0., r.pose[2], 0., 0.)
+            r.step(camera=False)
+        self.assertEqual(r.m.phase, "FAILED")
+        self.assertIn("outside pusher capture radius", r.m.reason)
+        self.assertFalse({"DISARM", "LAND", "RELEASE"} & set(r.cmds))
+
+    def test_old_ground_sample_predating_descent_cannot_authorize_disarm(self):
+        r = self.approach()
+        for height in (.54, .46, .38, .30, .22, .18):
+            r.pose = (0., 0., .4+height, 0., 0.)
+            r.step(skip=("ground",), camera=False)
+        # Delayed packet is newer than the last AIR packet and younger than
+        # the freshness limit, but was captured before the descent command.
+        stamp = r.m.descent_ros - .01
+        r.m.ground(GROUND, stamp, r.t+100, r.t)
+        self.assertEqual(r.m.stamps["ground"], stamp)
+        r.step(dt=.05, skip=("ground",), camera=False)
+        self.assertEqual(r.m.phase, "FAILED")
+        self.assertIn("ground report", r.m.reason)
+        self.assertNotIn("DISARM", r.cmds)
 
 
 class TestMission(unittest.TestCase):

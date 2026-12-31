@@ -2,7 +2,7 @@
 # ROS only on loopback. Replace the camera capture boundary inside a private mount namespace.
 set -eo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-[[ $# == 0 || ( $# == 1 && "$1" == --serial ) ]] || exit 2
+[[ $# == 0 || ( $# == 1 && ( "$1" == --serial || "$1" == --offboard ) ) ]] || exit 2
 export INLET_LAUNCH_TEST="${1:-preview}"
 mkdir -p logs
 exec 8>logs/build.lock

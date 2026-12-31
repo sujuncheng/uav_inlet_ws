@@ -105,32 +105,38 @@ class CameraSceneTest(unittest.TestCase):
     def test_forward_then_left_to_fi675(self):
         route = read_yaml(scene.BRINGUP / "config/waypoints.yaml")
         self.assertEqual(route["frame_id"], "map")
-        self.assertEqual(route["waypoints"], [[0., 0., 1.1], [2., 0., 1.1], [2., 2., 1.1]])
+        self.assertEqual(route["waypoints"], [[0., 0., 1.9], [2., 0., 1.9], [1.892, 2., 1.9]])
         x, y, height = self.config["station"]["center_m"]
-        self.assertEqual([x, y], route["waypoints"][-1][:2])
-        self.assertAlmostEqual(route["waypoints"][-1][2] - height, .7)
+        np.testing.assert_allclose([x, y], np.add(route["waypoints"][-1][:2], self.config["camera"]["position_flu_m"][:2]))
+        self.assertAlmostEqual(route["waypoints"][-1][2] - height, 1.5)
         self.assertEqual(self.board.station, "FI675")
-        self.assertAlmostEqual(self.board.symbol_size_m, .0525)
-        self.assertAlmostEqual(self.board.paper_m, .0725)
-        self.assertAlmostEqual(self.board.radius_ud_m, .0825)
-        self.assertAlmostEqual(self.board.radius_lr_m, .0825)
+        self.assertAlmostEqual(self.board.symbol_size_m, .126)
+        self.assertAlmostEqual(self.board.paper_m, .174)
+        for c in self.board.centers.values():
+            for d in (abs(c.real), abs(c.imag)):
+                self.assertAlmostEqual(d - self.board.paper_m/2 - .125, .018)
+                self.assertGreater(.3357 - d - self.board.paper_m/2, .018)
         center, angle = sim_target_pose()
-        np.testing.assert_allclose(center, [0., 0., -.699])
+        np.testing.assert_allclose(center, [.108, 0., -1.499])
         self.assertAlmostEqual(angle, self.config["station"]["yaw_deg"])
 
-    def test_all_four_labels_fit_at_approach_and_handoff(self):
+    def test_must_fit_four_only_before_lock(self):
         board, settings = load_target(True, None, None)
         self.assertEqual(settings.station, self.board.station)
         self.assertFalse(settings.physical_verified)
         center, yaw = sim_target_pose()
         a = settings.approach
-        for height, angle, offset in [(-center[2], yaw, .15),
-                                      (a.handoff_height_m, -a.yaw_offset_deg, a.xy_tolerance_m)]:
-            count, side, margin = check_view(board, settings, *sim_camera(), height,
-                                             math.radians(angle), offset)
-            self.assertEqual(count, 4)
-            self.assertGreaterEqual(side, board.min_side_px)
-            self.assertGreater(margin, 0)
+        count, side, margin = check_view(board, *sim_camera(), -center[2],
+                                         math.radians(yaw), .15, target_xy=center[:2])
+        self.assertEqual(count, 4)
+        self.assertGreaterEqual(side, board.min_side_px)
+        self.assertGreater(margin, 0)
+        shifted, _, _ = check_view(board, *sim_camera(), -center[2], math.radians(yaw),
+                                   .15, target_xy=[-.2, 0.])
+        self.assertLess(shifted, count)
+        count, _, margin = check_view(board, *sim_camera(), a.handoff_height_m, 0., 0.)
+        self.assertLess(count, 4)
+        self.assertLess(margin, 0)
 
     def test_raised_platform_contacts_and_detail(self):
         def vector(node, tag):

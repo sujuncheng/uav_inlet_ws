@@ -49,7 +49,7 @@ def analyze(frame, board, camera):
             fix = estimate(board, camera, markers, allow_framing=True)
             x, y, z = fix.center
             detail = (f"LEVEL   F {x*1000:+.0f}   L {y*1000:+.0f}   D {-z*1000:.0f} mm"
-                      f"   U {np.degrees(fix.yaw):+.1f} deg   RMS {fix.rms:.2f}px")
+                      f"   YAW {np.degrees(fix.yaw):+.1f} deg   RMS {fix.rms:.2f}px")
             cv2.drawMarker(out, tuple(np.rint(fix.pixel).astype(int)), (42, 50, 248),
                            cv2.MARKER_CROSS, 26, 3, cv2.LINE_AA)
             if fix.mask != 15:

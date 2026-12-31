@@ -14,7 +14,7 @@ keep="$5"
 model="${INLET_SIM_MODEL:-iris_vision}"
 [[ "$model" == iris || "$model" == iris_vision ]] || exit 2
 fault="${INLET_SIM_FAULT:-none}"
-[[ "$fault" == none || "$fault" == lost || "$fault" == blink || "$fault" == edge || "$fault" == no_ack ]] || exit 2
+[[ "$fault" == none || "$fault" == lost || "$fault" == blink || "$fault" == edge || "$fault" == no_ack || "$fault" == offboard ]] || exit 2
 px4="${PX4_ROOT:-$HOME/PX4-Autopilot}"
 # shellcheck disable=SC1091
 source devel/setup.bash
@@ -24,6 +24,7 @@ export ROS_PACKAGE_PATH="$ROS_PACKAGE_PATH:$px4:$px4/Tools/simulation/gazebo-cla
 classic="$px4/Tools/simulation/gazebo-classic/sitl_gazebo-classic"
 scene_args=()
 if [[ "$fault" == edge ]]; then scene_args+=(--edge); fi
+if [[ "$fault" == offboard ]]; then scene_args+=(--test-offboard); fi
 auto="$(python3 scripts/scene.py "$run" "$classic/models" "$model" "$visible" "${scene_args[@]}")"
 case "$auto" in
     true) defer=false ;;

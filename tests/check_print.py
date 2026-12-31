@@ -29,6 +29,9 @@ def validate(folder, board, dpi=150):
         raise ValueError("expected a guide and four print pages")
     mm = dpi / 25.4
     side = board.paper_m * 1000
+    guide = cv2.imread(str(pages[0]), cv2.IMREAD_GRAYSCALE)
+    if guide is None or max(abs(np.array(guide.shape) - mm*np.array([297, 210]))) > 1:
+        raise ValueError("expected an A4 placement guide")
     for page, key in zip(pages[1:], DIRECTIONS):
         name = board.payload(key)
         image = cv2.imread(str(page), cv2.IMREAD_GRAYSCALE)
@@ -50,8 +53,17 @@ def validate(folder, board, dpi=150):
         pixels = ((centers - 0.5) * side)[None, :] + np.array([[105], [143]])
         u, v = np.floor(pixels * mm).astype(int)
         ix = (centers * len(reference)).astype(int)
-        if not np.array_equal(image[np.ix_(v, u)] > 127, reference[np.ix_(ix, ix)] > 127):
+        expected = reference[np.ix_(ix, ix)] > 127
+        if not np.array_equal(image[np.ix_(v, u)] > 127, expected):
             raise ValueError("PDF and PNG differ " + name)
+        # The 118 mm drawing represents a 675 mm deck. Read each module at
+        # its intended corner on the guide, including rotation and white border.
+        offset = board.centers[key]
+        origin = np.array([[105], [119]]) - np.array([[offset.imag], [offset.real]]) * 118 / .675
+        positions = origin + (centers - .5) * side * 118 / 675
+        u, v = np.floor(positions * mm).astype(int)
+        if not np.array_equal(guide[np.ix_(v, u)] > 127, expected):
+            raise ValueError("incorrect guide position or orientation " + name)
         print("%s  %s  %.3f mm  %d modules including quiet zone" %
               (page.stem, name, sides.mean(), n))
 

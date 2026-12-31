@@ -35,7 +35,7 @@ def report(board, settings, camera, image):
     origin = "投放口投影" if settings.release.angles_deg is not None else "机体原点"
     print(f"进料口相对{origin}  前 {dx*1000:+.1f} mm  左 {dy*1000:+.1f} mm  "
           f"水平距离 {math.hypot(dx, dy)*1000:.1f} mm")
-    print(f"U 相对机头 {math.degrees(result.yaw):+.2f}°  正值向左，负值向右")
+    print(f"平台前向相对机头 {math.degrees(result.yaw):+.2f}°  正值向左，负值向右")
     if not cfg.min_height_m <= height <= cfg.max_height_m:
         print("提示：当前高度超出任务视觉接管范围。")
     return markers, result
@@ -52,7 +52,7 @@ def preview(board, camera, image, markers, result):
             xy = (max(0, pts[:, 0].min()), max(18, pts[:, 1].min()-7))
             cv2.putText(out, key, xy, cv2.FONT_HERSHEY_SIMPLEX, 0.52, (100, 44, 12), 2, cv2.LINE_AA)
     center = tuple(np.rint(result.pixel).astype(np.int32))
-    length = min(board.radius_ud_m - board.paper_m / 2, 0.1)
+    length = min(0.1, min(abs(c.real) for c in board.centers.values()) - board.paper_m/2)
     tip = result.center + length * np.array([math.cos(result.yaw), math.sin(result.yaw), 0.])
     end = tuple(np.rint(camera.project(tip[None, :])[0]).astype(np.int32))
     cv2.arrowedLine(out, center, end, (30, 100, 10), 3, cv2.LINE_AA, tipLength=0.25)

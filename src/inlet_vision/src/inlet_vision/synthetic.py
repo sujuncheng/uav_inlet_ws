@@ -9,7 +9,7 @@ from .decode import detect
 
 # Nominal camera: image top = forward, right = body right, optical Z down.
 DOWN = np.array([[0., -1., 0.], [-1., 0., 0.], [0., 0., -1.]])
-# Approximate the FI675 bench optics for 50 mm symbols, with the principal
+# Approximate the FI675 bench optics, with the principal
 # point at image center. Live camera calibration still comes from uav_base_ws.
 SIZE = (1920, 1080)
 K = np.array([[1182.4, 0., 960.], [0., 1181.48, 540.], [0., 0., 1.]])

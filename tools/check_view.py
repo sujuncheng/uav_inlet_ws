@@ -12,16 +12,19 @@ sys.path[:0] = [str(SRC / pkg / "src") for pkg in ("inlet_vision", "inlet_missio
 from bench_camera import level_camera, load_target, read_camera, sim_camera, sim_target_pose  # noqa: E402
 
 
-def check(board, settings, intrinsics, mount, height, yaw, offset, *, centered=False):
+def check(board, intrinsics, mount, height, yaw, offset, *, target_xy=None):
     cam = level_camera(intrinsics, mount, height)
     size = cam.size
-    a = settings.approach
     if not board.min_camera_height_m <= cam.xyz[2] <= board.max_camera_height_m:
         raise ValueError("相机高度不在有效定位范围内")
     visible, sides, gaps = [], [], []
-    target = a.outlet_xy_m
-    if centered:
+    # Aim the camera at the hole for acquisition. The outlet offset only
+    # determines the eventual landing target, after the map lock.
+    target = target_xy
+    if target is None:
         axis = cam.r[:, 2]
+        if axis[2] >= -1e-6:
+            raise ValueError("光轴未朝向码面，请检查相机安装外参")
         target = cam.xyz[:2] - cam.xyz[2] * axis[:2] / axis[2]
     for theta in np.linspace(0., 2*math.pi, 16, endpoint=False):
         center = [target[0] + offset*math.cos(theta), target[1] + offset*math.sin(theta), 0.]
@@ -52,7 +55,7 @@ def main():
     ap.add_argument("--height", type=float,
                     help="base_link height above board at the last waypoint, not map Z")
     ap.add_argument("--offset", type=float, default=0.15, help="last point horizontal uncertainty (m)")
-    ap.add_argument("--yaw", type=float, help="board U relative to initial heading in degrees")
+    ap.add_argument("--yaw", type=float, help="board forward axis relative to initial heading in degrees")
     ap.add_argument("--board", type=Path)
     ap.add_argument("--config", type=Path)
     args = ap.parse_args()
@@ -60,7 +63,7 @@ def main():
                                   calibrated_profile=not args.calibration and not args.mount)
     if settings.station != board.station:
         ap.error("任务与码板的 station 不一致")
-    center, yaw = sim_target_pose() if args.sim else ([0., 0., -1.], 12.)
+    center, yaw = sim_target_pose() if args.sim else ([0., 0., -1.5], 12.)
     if args.height is None:
         args.height = -center[2]
     if args.yaw is None:
@@ -76,14 +79,14 @@ def main():
             args.calibration, args.mount, vehicle=args.vehicle)
     except (OSError, ValueError, TypeError, KeyError) as exc:
         ap.error(str(exc))
-    checks = [("末点", args.height, args.yaw, args.offset, 2, False),
-              ("视场居中", args.height, args.yaw, 0., 4, True)]
+    checks = [("末点", args.offset, 2, center[:2] if args.sim else None),
+              ("视场居中", 0., 4, None)]
     ok = True
     print("水平机体，16 个偏移方向，只检查锁定前的视场，不含运动模糊和遮挡。")
-    for label, height, yaw, offset, minimum, centered in checks:
-        count, short_side, margin = check(board, settings, intrinsics, mount, height,
-                                          math.radians(yaw), offset, centered=centered)
-        print(f"{label}  高度 {height:.3f} m  偏移 {offset:.3f} m  最少可见 {count}/4  "
+    for label, offset, minimum, target in checks:
+        count, short_side, margin = check(board, intrinsics, mount, args.height,
+                                          math.radians(args.yaw), offset, target_xy=target)
+        print(f"{label}  高度 {args.height:.3f} m  偏移 {offset:.3f} m  最少可见 {count}/4  "
               f"最短码边 {short_side:.1f} px  最小白边外余量 {margin:.1f} px")
         ok &= count >= minimum
         if label == "末点" and 2 <= count < 4:

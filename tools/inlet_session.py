@@ -6,7 +6,7 @@ import time
 from urllib.parse import urlsplit
 
 
-def controller_missing(pubs, subs, services):
+def controller_missing(pubs, subs, services, *, autoland):
     # The controller publishes ready=false until the pilot switches to OFFBOARD.
     # Wait for the interfaces here, and leave their live values to inlet_task.
     node = "/uav_ctrl_node"
@@ -14,8 +14,14 @@ def controller_missing(pubs, subs, services):
                if pubs.get(name) != [node]]
     if node not in subs.get("/uav_ctrl/cmd_pose_ref", []):
         missing.append("/uav_ctrl/cmd_pose_ref")
-    missing.extend(name for name in ("/uav_ctrl/hover", "/uav_ctrl/resume", "/uav_ctrl/land")
-                   if services.get(name) != [node])
+    required = {"/uav_ctrl/hover": node, "/uav_ctrl/resume": node}
+    if autoland:
+        required["/uav_ctrl/land"] = node
+    else:
+        required["/mavros/cmd/arming"] = "/mavros"
+        missing.extend(name for name in ("/mavros/state", "/mavros/extended_state")
+                       if pubs.get(name) != ["/mavros"])
+    missing.extend(name for name, owner in required.items() if services.get(name) != [owner])
     return missing
 
 
@@ -123,7 +129,7 @@ class Session:
         self._check_free(cam, physical=True, release=plan.release)
         print("[inlet] 1/3 启动 base 通信、雷达定位和控制器。请保持锁桨，等待 inlet 就绪提示。")
         self._start("base", plan.base)
-        self._wait_for("底座", controller_missing, plan.startup)
+        self._wait_for("底座", lambda *graph: controller_missing(*graph, autoland=plan.autoland), plan.startup)
         # roslaunch --wait would otherwise wait forever on a bare rosmaster,
         # even if all of the controller topics were already registered.
         if not self.master.hasParam("/run_id"):
